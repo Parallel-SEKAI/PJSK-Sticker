@@ -23,17 +23,34 @@ class _SettingsPageState extends State<SettingsPage> {
   List<String> qqurls = [];
   final UpdateChecker _updateChecker = UpdateChecker();
   bool _isCheckingUpdates = false;
+  bool _qqFetchFailed = false;
 
   @override
   void initState() {
     super.initState();
     getGroupNumber().then((value) {
-      qq = value;
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {
+          qq = value;
+          _qqFetchFailed = false;
+        });
+      }
+    }).catchError((Object _) {
+      if (mounted) {
+        setState(() {
+          _qqFetchFailed = true;
+        });
+      }
     });
     getGroupUrls().then((value) {
       qqurls = value;
       if (mounted) setState(() {});
+    }).catchError((Object _) {
+      if (mounted) {
+        setState(() {
+          qqurls = [];
+        });
+      }
     });
   }
 
@@ -256,9 +273,13 @@ class _SettingsPageState extends State<SettingsPage> {
             ),
             onTap: () {
               if (qq == null) {
+                final message =
+                    _qqFetchFailed
+                        ? s.linkOpenFailed(s.qqGroup)
+                        : s.fetchingQQGroup;
                 ScaffoldMessenger.of(
                   context,
-                ).showSnackBar(SnackBar(content: Text(s.fetchingQQGroup)));
+                ).showSnackBar(SnackBar(content: Text(message)));
               } else {
                 toUris([
                   Uri.parse(
