@@ -48,13 +48,24 @@ class StickerSaveException implements Exception {
 /// platforms write into their app documents directory and hand the file to the
 /// share sheet.
 class StickerImageSaveService {
-  const StickerImageSaveService();
+  const StickerImageSaveService({
+    @visibleForTesting MethodChannel? channel,
+    @visibleForTesting bool? forceAndroid,
+  }) : _channelOverride = channel,
+       _forceAndroid = forceAndroid;
 
-  static const MethodChannel _channel = MethodChannel(
+  static const MethodChannel _defaultChannel = MethodChannel(
     'org.parallel_sekai.pjsk_sticker/media_store',
   );
 
   static const String _albumName = 'PJSK Sticker';
+
+  final MethodChannel? _channelOverride;
+  final bool? _forceAndroid;
+
+  MethodChannel get _channel => _channelOverride ?? _defaultChannel;
+
+  bool get _isAndroid => _forceAndroid ?? Platform.isAndroid;
 
   /// Saves [pngBytes] under a timestamped name.
   ///
@@ -64,7 +75,7 @@ class StickerImageSaveService {
     required String fileName,
     String? shareText,
   }) async {
-    if (Platform.isAndroid) {
+    if (_isAndroid) {
       return _saveWithMediaStore(pngBytes, fileName);
     }
     return _saveToDocumentsAndShare(pngBytes, fileName, shareText);
