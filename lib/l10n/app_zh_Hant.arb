@@ -97,6 +97,7 @@
   "checkForUpdates": "檢查更新",
   "checkingForUpdates": "正在檢查更新...",
   "alreadyLatestVersion": "目前已是最新版本",
+  "ignoredUpdateVersion": "已忽略版本 {version}，如需更新請前往發佈頁面",
   "updateCheckFailed": "檢查更新失敗，請稍後再試",
   "newVersionFound": "發現新版本 {version}",
   "releaseDate": "發布時間：{date}",
@@ -170,5 +171,6 @@
   "fromLocal": "從本機選擇",
   "fontFileTooLargeHint": "大型字型檔案可能需要較長時間複製。",
   "continueButton": "繼續",
-  "multipleFilesSelected": "請一次只選擇一個字型檔案"
+  "multipleFilesSelected": "請一次只選擇一個字型檔案",
+  "savePreferencesFailed": "無法儲存草稿，請重試"
 }

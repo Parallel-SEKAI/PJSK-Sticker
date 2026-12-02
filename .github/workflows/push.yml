@@ -21,7 +21,8 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
 
       - name: Install dependencies
         run: flutter pub get
@@ -67,7 +68,8 @@ jobs:
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
 
       - name: Install Linux dependencies
         if: matrix.platform == 'Linux'

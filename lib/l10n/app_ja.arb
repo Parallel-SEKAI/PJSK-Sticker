@@ -97,6 +97,7 @@
   "checkForUpdates": "アップデートを確認",
   "checkingForUpdates": "アップデートを確認中...",
   "alreadyLatestVersion": "すでに最新バージョンです",
+  "ignoredUpdateVersion": "バージョン {version} は無視されています。更新する場合はリリースページをご確認ください。",
   "updateCheckFailed": "アップデートの確認に失敗しました。後でもう一度お試しください。",
   "newVersionFound": "新しいバージョン {version} が見つかりました",
   "releaseDate": "公開日: {date}",
@@ -150,5 +151,6 @@
   "fromLocal": "ローカルから",
   "fontFileTooLargeHint": "大きなフォントファイルはコピーに時間がかかる場合があります。",
   "continueButton": "続ける",
-  "multipleFilesSelected": "フォントファイルは1つだけ選択してください"
+  "multipleFilesSelected": "フォントファイルは1つだけ選択してください",
+  "savePreferencesFailed": "作業内容を保存できませんでした。もう一度お試しください。"
 }

@@ -1,5 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pjsk_sticker/image_text_overlay.dart';
@@ -71,6 +73,62 @@ void main() {
       expect(offsets.length, precision);
       expect(offsets[0].dx, closeTo(1.0, 0.001));
       expect(offsets[0].dy, closeTo(0.0, 0.001));
+    });
+
+    test('small signed curvature keeps tilted text in place', () async {
+      const imageSize = 320;
+      final recorder = ui.PictureRecorder();
+      // 纯黑背景 + 纯红文字，保证 _redPixelBounds 的判据足够稳健。
+      ui.Canvas(recorder).drawColor(const Color(0xFF000000), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final background = await picture.toImage(imageSize, imageSize);
+      picture.dispose();
+      final png = (await background.toByteData(
+        format: ui.ImageByteFormat.png,
+      ))!;
+      background.dispose();
+
+      Future<Rect> renderBounds(double curvature) async {
+        final result = await ImageTextOverlay.generateStickerFromBytes(
+          imageBytes: Uint8List.sublistView(png),
+          layers: [
+            TextOverlayLayer(
+              content: 'HHH',
+              fontFamilyName: 'Ahem',
+              fontBytes: Uint8List(0),
+              pos: const Offset(96, 104),
+              lean: 15,
+              fontSize: 24,
+              edgeSize: 0,
+              color: const Color(0xFFFF0000),
+              bendCurvature: curvature,
+            ),
+          ],
+        );
+        return _redPixelBounds(result);
+      }
+
+      final straight = await renderBounds(0);
+      // 先确认文字真的被画出来了，否则空包围盒会平凡地通过比较。
+      expect(straight.isEmpty, false, reason: 'straight text must be visible');
+      expect(straight.width, greaterThan(10));
+      expect(straight.height, greaterThan(10));
+
+      // 曲率趋零时，弯排必须收敛回直排（与 lean 旋转后的位置基本重合）。
+      for (final curvature in [0.0002, -0.0002]) {
+        final curved = await renderBounds(curvature);
+        expect(curved.isEmpty, false, reason: '$curvature');
+        // 极小球差下弯排与直排的包围盒误差应远小于 1px；保留 3px 余量以容纳
+        // 字体回退与抗锯齿差异。
+        expect(curved.left, closeTo(straight.left, 3), reason: '$curvature');
+        expect(curved.top, closeTo(straight.top, 3), reason: '$curvature');
+        expect(curved.right, closeTo(straight.right, 3), reason: '$curvature');
+        expect(
+          curved.bottom,
+          closeTo(straight.bottom, 3),
+          reason: '$curvature',
+        );
+      }
     });
 
     group('bendCurvature and bendSpacing rendering tests', () {
@@ -467,96 +525,279 @@ void main() {
         ); // textHeight / 2 + (-100) = 10 - 100
       });
 
-      test('calculateCharLayout with positive curvature', () {
-        // 正曲率测试
-        final circleCenter = Offset(50.0, 110.0);
+      test('calculateCharLayout anchors the glyph center on the arc', () {
+        // 圆弧中点（charArcCenter = 0）：字符中心应落在未弯曲文字块的中心。
+        // 圆心 (50, 110)、半径 100、文字块 100x20 => 文字块中心 (50, 10)。
+        const circleCenter = Offset(50.0, 110.0);
         final layout = ImageTextOverlay.calculateCharLayout(
-          bendCurvature: 0.01,
           circleCenter: circleCenter,
           lineSignedRadius: 100.0,
-          charArcCenter: 0.0, // 字符在圆弧中心
+          charArcCenter: 0.0,
           charWidth: 10.0,
           charHeight: 20.0,
         );
 
-        // 验证基本属性
-        expect(layout.lineRadius, 100.0);
-        expect(
-          layout.theta,
-          closeTo(0.0, 0.01),
-        ); // arcCenter / radius = 0 / 100
-
-        // 正曲率时，anchor 应在圆心下方
-        expect(layout.anchor.dx, closeTo(circleCenter.dx, 0.1));
-        expect(layout.anchor.dy, closeTo(circleCenter.dy - 100.0, 0.1));
-
-        // paintOffset 应该是 (-charWidth/2, -charHeight)
-        expect(layout.paintOffset.dx, closeTo(-5.0, 0.01));
-        expect(layout.paintOffset.dy, closeTo(-20.0, 0.01));
-
-        // rotation 应该等于 theta
-        expect(layout.rotation, closeTo(layout.theta, 0.01));
+        expect(layout.rotation, closeTo(0.0, 1e-9));
+        expect(layout.anchor.dx, closeTo(50.0, 1e-9));
+        expect(layout.anchor.dy, closeTo(10.0, 1e-9));
+        // 字符中心贴合圆弧：anchor 到圆心的距离等于半径。
+        expect((layout.anchor - circleCenter).distance, closeTo(100.0, 1e-9));
+        // paintOffset 恒为 (-w/2, -h/2)，把字符中心放到 anchor 上。
+        expect(layout.paintOffset.dx, closeTo(-5.0, 1e-9));
+        expect(layout.paintOffset.dy, closeTo(-10.0, 1e-9));
       });
 
-      test('calculateCharLayout with negative curvature', () {
-        // 负曲率测试
-        final circleCenter = Offset(50.0, -90.0);
+      test('calculateCharLayout with negative curvature at arc center', () {
+        // 圆心在文字上方（负曲率），圆弧中点仍应回到文字块中心。
+        const circleCenter = Offset(50.0, -90.0);
         final layout = ImageTextOverlay.calculateCharLayout(
-          bendCurvature: -0.01,
           circleCenter: circleCenter,
           lineSignedRadius: -100.0,
-          charArcCenter: 0.0, // 字符在圆弧中心
-          charWidth: 10.0,
-          charHeight: 20.0,
-        );
-
-        // 验证基本属性
-        expect(layout.lineRadius, -100.0);
-        expect(layout.theta, closeTo(0.0, 0.01));
-
-        // 负曲率时，anchor 应在圆心上方
-        expect(layout.anchor.dx, closeTo(circleCenter.dx, 0.1));
-        expect(layout.anchor.dy, closeTo(circleCenter.dy + 100.0, 0.1));
-
-        // paintOffset 应该是 (-charWidth/2, 0)
-        expect(layout.paintOffset.dx, closeTo(-5.0, 0.01));
-        expect(layout.paintOffset.dy, closeTo(0.0, 0.01));
-
-        // rotation 应该是 -theta
-        expect(layout.rotation, closeTo(-layout.theta, 0.01));
-      });
-
-      test('calculateCharLayout with minimum radius clamping', () {
-        // 测试最小半径保护
-        final circleCenter = Offset(50.0, 60.0);
-        final layout = ImageTextOverlay.calculateCharLayout(
-          bendCurvature: 0.2, // 半径 5，应被 clamp 到 20
-          circleCenter: circleCenter,
-          lineSignedRadius: 5.0, // 小于最小半径 20
           charArcCenter: 0.0,
           charWidth: 10.0,
           charHeight: 20.0,
         );
 
-        // 验证半径被 clamp 到最小值 20
-        expect(layout.lineRadius, 20.0);
+        expect(layout.rotation, closeTo(0.0, 1e-9));
+        expect(layout.anchor.dx, closeTo(50.0, 1e-9));
+        expect(layout.anchor.dy, closeTo(10.0, 1e-9));
+        expect((layout.anchor - circleCenter).distance, closeTo(100.0, 1e-9));
+        expect(layout.paintOffset.dx, closeTo(-5.0, 1e-9));
+        expect(layout.paintOffset.dy, closeTo(-10.0, 1e-9));
       });
 
-      test('calculateCharLayout with negative minimum radius clamping', () {
-        // 测试负曲率最小半径保护
-        final circleCenter = Offset(50.0, 5.0);
+      test('positive curvature puts arc ends below the line center', () {
+        // R = 100、圆心 (50, 110)、字符中心弧长 s = 25：
+        //   rotation = 25 / 100 = 0.25 rad
+        //   anchor = (50 + 100·sin 0.25, 110 − 100·cos 0.25)
+        //          = (74.7404, 13.1088)
+        const circleCenter = Offset(50.0, 110.0);
         final layout = ImageTextOverlay.calculateCharLayout(
-          bendCurvature: -0.2, // 半径 -5，应被 clamp 到 -20
           circleCenter: circleCenter,
-          lineSignedRadius: -5.0, // 绝对值小于最小半径 20
-          charArcCenter: 0.0,
+          lineSignedRadius: 100.0,
+          charArcCenter: 25.0,
           charWidth: 10.0,
           charHeight: 20.0,
         );
 
-        // 验证半径被 clamp 到最小值 -20（保持符号）
-        expect(layout.lineRadius, -20.0);
+        expect(layout.rotation, closeTo(0.25, 1e-9));
+        expect(layout.anchor.dx, closeTo(74.7404, 0.001));
+        expect(layout.anchor.dy, closeTo(13.1088, 0.001));
+        expect((layout.anchor - circleCenter).distance, closeTo(100.0, 0.001));
+        // 正曲率圆心在下方：两端比该行直排中心线（y = 10）更低。
+        expect(layout.anchor.dy, greaterThan(10.0));
+        // 右侧字符中心位于文字块中心右侧。
+        expect(layout.anchor.dx, greaterThan(circleCenter.dx));
+      });
+
+      test('negative curvature puts arc ends above the line center', () {
+        // R = -100、圆心 (50, -90)、s = 25：
+        //   rotation = 25 / (-100) = -0.25 rad
+        //   anchor = (50 + (-100)·sin(-0.25), -90 − (-100)·cos(-0.25))
+        //          = (74.7404, 6.8912)
+        const circleCenter = Offset(50.0, -90.0);
+        final layout = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: -100.0,
+          charArcCenter: 25.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        expect(layout.rotation, closeTo(-0.25, 1e-9));
+        expect(layout.anchor.dx, closeTo(74.7404, 0.001));
+        expect(layout.anchor.dy, closeTo(6.8912, 0.001));
+        expect((layout.anchor - circleCenter).distance, closeTo(100.0, 0.001));
+        // 负曲率圆心在上方：两端比该行直排中心线（y = 10）更高。
+        expect(layout.anchor.dy, lessThan(10.0));
+      });
+
+      test('±curvature mirrors about the line center', () {
+        // 同半径、同弧长的正负曲率：x 完全相同，y 关于直排中心线 y = 10 对称。
+        const circleCenter = Offset(50.0, 110.0);
+        final positive = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: 100.0,
+          charArcCenter: 25.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+        final negative = ImageTextOverlay.calculateCharLayout(
+          circleCenter: const Offset(50.0, -90.0),
+          lineSignedRadius: -100.0,
+          charArcCenter: 25.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        expect(negative.anchor.dx, closeTo(positive.anchor.dx, 1e-9));
+        expect(
+          positive.anchor.dy + negative.anchor.dy,
+          closeTo(20.0, 1e-9), // 2 * 直排中心线 y
+        );
+        expect(negative.rotation, closeTo(-positive.rotation, 1e-9));
+      });
+
+      test('calculateCharLayout is symmetric for ±arc length', () {
+        // 同一行上 ±s 的字符：x 关于圆心 x 对称，y 与旋转角绝对值相同。
+        const circleCenter = Offset(50.0, 110.0);
+        final left = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: 100.0,
+          charArcCenter: -25.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+        final right = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: 100.0,
+          charArcCenter: 25.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        // x 关于圆心 x 对称（和为 2 * cx），y 与旋转角绝对值相同。
+        expect(left.anchor.dx + right.anchor.dx, closeTo(100.0, 1e-9));
+        expect(left.anchor.dy, closeTo(right.anchor.dy, 1e-9));
+        expect(left.rotation, closeTo(-right.rotation, 1e-9));
+      });
+
+      test('minimum radius clamping keeps the positive bending direction', () {
+        // lineSignedRadius = 5 会被钳制到 20，于是 rotation = 10 / 20 = 0.5
+        // （若未钳制则为 10 / 5 = 2.0）。
+        // anchor = (50 + 20·sin 0.5, 60 − 20·cos 0.5) = (59.5885, 42.4483)
+        const circleCenter = Offset(50.0, 60.0);
+        final layout = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: 5.0,
+          charArcCenter: 10.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        expect(layout.rotation, closeTo(0.5, 1e-9));
+        expect(layout.anchor.dx, closeTo(59.5885, 0.001));
+        expect(layout.anchor.dy, closeTo(42.4483, 0.001));
+        expect((layout.anchor - circleCenter).distance, closeTo(20.0, 1e-9));
+        // 钳制后仍保留正曲率方向：字符在圆心上方。
+        expect(layout.anchor.dy, lessThan(circleCenter.dy));
+      });
+
+      test('minimum radius clamping keeps the negative bending direction', () {
+        // lineSignedRadius = -5 会被钳制到 -20，rotation = 10 / -20 = -0.5。
+        // anchor = (50 + (-20)·sin(-0.5), 60 − (-20)·cos(-0.5))
+        //        = (59.5885, 77.5517)
+        const circleCenter = Offset(50.0, 60.0);
+        final layout = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: -5.0,
+          charArcCenter: 10.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        expect(layout.rotation, closeTo(-0.5, 1e-9));
+        expect(layout.anchor.dx, closeTo(59.5885, 0.001));
+        expect(layout.anchor.dy, closeTo(77.5517, 0.001));
+        expect((layout.anchor - circleCenter).distance, closeTo(20.0, 1e-9));
+        // 钳制后仍保留负曲率方向：字符在圆心下方。
+        expect(layout.anchor.dy, greaterThan(circleCenter.dy));
+      });
+
+      test('positive curvature near zero converges to straight', () {
+        // 半径 1e6 的正曲率：anchor 应逼近直排位置 (cx + s, 该行中心线 y)。
+        //   rotation = 30 / 1e6 = 3e-5
+        //   anchor_y = 10 + 1e6·(1 − cos 3e-5) ≈ 10 + 4.5e-4
+        const lineCenterY = 10.0;
+        const circleCenter = Offset(50.0, lineCenterY + 1e6);
+        final layout = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: 1e6,
+          charArcCenter: 30.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        expect(layout.rotation, closeTo(30.0 / 1e6, 1e-12));
+        expect(layout.anchor.dx, closeTo(50.0 + 30.0, 0.01));
+        expect(layout.anchor.dy, closeTo(lineCenterY, 0.01));
+      });
+
+      test('negative curvature near zero converges to straight', () {
+        // 与上一用例镜像：两侧极限都落回直排位置 (80, 10)，弯排与直排连续。
+        const lineCenterY = 10.0;
+        const circleCenter = Offset(50.0, lineCenterY - 1e6);
+        final layout = ImageTextOverlay.calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: -1e6,
+          charArcCenter: 30.0,
+          charWidth: 10.0,
+          charHeight: 20.0,
+        );
+
+        expect(layout.rotation, closeTo(-30.0 / 1e6, 1e-12));
+        expect(layout.anchor.dx, closeTo(50.0 + 30.0, 0.01));
+        expect(layout.anchor.dy, closeTo(lineCenterY, 0.01));
       });
     });
   });
+}
+
+/// 解码 PNG，返回所有“偏红”像素的包围盒；没有这样的像素时返回 [Rect.zero]。
+///
+/// 判据：红通道大于 [redThreshold]，且与绿/蓝通道较大者的差大于 [channelGap]。
+/// 纯红文字（0xFFFF0000）在纯黑背景（0xFF000000）上可被稳定识别；抗锯齿的
+/// 淡边被排除，但直排与弯排遵循同一判据，因此两者比较仍然有效。
+Future<Rect> _redPixelBounds(
+  Uint8List pngBytes, {
+  int redThreshold = 128,
+  int channelGap = 64,
+}) async {
+  final codec = await ui.instantiateImageCodec(pngBytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+  final width = image.width;
+  final height = image.height;
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  image.dispose();
+  codec.dispose();
+
+  if (data == null) return Rect.zero;
+
+  final bytes = data.buffer.asUint8List(
+    data.offsetInBytes,
+    data.lengthInBytes,
+  );
+
+  var minX = width;
+  var minY = height;
+  var maxX = -1;
+  var maxY = -1;
+
+  for (var y = 0; y < height; y++) {
+    final rowStart = y * width * 4;
+    for (var x = 0; x < width; x++) {
+      final i = rowStart + x * 4;
+      final r = bytes[i];
+      final g = bytes[i + 1];
+      final b = bytes[i + 2];
+      final other = g > b ? g : b;
+      if (r > redThreshold && r - other > channelGap) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (maxX < 0 || maxY < 0) return Rect.zero;
+
+  // 右/下边界用 last + 1，使包围盒宽度等于像素跨度。
+  return Rect.fromLTRB(
+    minX.toDouble(),
+    minY.toDouble(),
+    (maxX + 1).toDouble(),
+    (maxY + 1).toDouble(),
+  );
 }

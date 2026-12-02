@@ -45,5 +45,9 @@
 	<true/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>需要访问照片以选择自定义底图。</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>需要写入照片以保存生成的贴纸。</string>
 </dict>
 </plist>

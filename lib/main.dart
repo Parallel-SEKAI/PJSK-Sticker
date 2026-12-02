@@ -7,22 +7,32 @@ import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/app.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (Platform.isAndroid) {
     await requestStoragePermission();
   }
-  await FontManager.instance.init();
+  await _runStartupStep('Font initialization', FontManager.instance.init);
   runApp(const MyApp());
+}
+
+Future<void> _runStartupStep(String name, Future<void> Function() run) async {
+  try {
+    await run();
+  } catch (error, stackTrace) {
+    debugPrint('$name failed: $error');
+    debugPrintStack(stackTrace: stackTrace);
+  }
 }
 
 /// 请求存储权限的异步函数
 Future<void> requestStoragePermission() async {
-  if (await Permission.photos.isDenied) {
-    await Permission.photos.request();
-  }
-  if (await Permission.storage.isDenied) {
-    await Permission.storage.request();
+  for (final permission in [Permission.photos, Permission.storage]) {
+    await _runStartupStep('Requesting $permission', () async {
+      if (await permission.isDenied) {
+        await permission.request();
+      }
+    });
   }
 }
 

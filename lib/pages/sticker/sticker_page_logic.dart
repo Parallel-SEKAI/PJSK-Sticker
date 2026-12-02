@@ -64,76 +64,149 @@ extension _StickerPageLogic on _StickerPageState {
     _createSticker();
   }
 
-  Future<void> _savePreferences() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('selectedGroup', _selectedGroup ?? '');
-    await prefs.setString('selectedCharacter', _selectedCharacter ?? 'emu');
-    await prefs.setInt('selectedSticker', _selectedSticker);
-    await prefs.setString('character', _character);
-    await prefs.setString(
-      'layers',
-      jsonEncode(_layers.map((l) => l.toJson()).toList()),
-    );
-    if (_customBgPath != null && _customBgPath!.isNotEmpty) {
-      await prefs.setString('customBgPath', _customBgPath!);
-    } else {
-      await prefs.remove('customBgPath');
-    }
-  }
+  /// Captures the current editor state as an immutable snapshot.
+  ///
+  /// Rendering, persistence and export all work from this instead of reading
+  /// mutable fields across `await`, so a concurrent edit cannot leak in.
+  StickerDraft _captureDraft() => StickerDraft(
+    character: _character,
+    selectedGroup: _selectedGroup,
+    selectedCharacter: _selectedCharacter,
+    selectedSticker: _selectedSticker,
+    customBackgroundPath: _customBgPath,
+    layers: _layers,
+    currentLayerId: _currentLayerId,
+  );
 
-  void _debouncedCreateSticker() {
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 300), () {
-      _createSticker();
-    });
-  }
-
-  Future<void> _createSticker() async {
-    final currentId = ++_stickerGenerationId;
-
-    await _savePreferences();
-    String char = _character != _StickerPageState.kRandom ? _character : "";
+  /// Renders [draft] and returns the PNG bytes.
+  ///
+  /// This is the renderer handed to [StickerRenderScheduler]; it reads nothing
+  /// from mutable state.
+  Future<Uint8List> _renderDraft(StickerDraft draft) async {
+    String char = draft.character != _StickerPageState.kRandom
+        ? draft.character
+        : "";
     if (PjskGenerator.groups.contains(char)) {
       final members = PjskGenerator.groupMembers[char]!;
       char = members[DateTime.now().millisecond % members.length];
     }
     char = PjskGenerator.characterMap[char] ?? char;
-    if (_selectedSticker != -1) char = '$char$_selectedSticker';
+    if (draft.selectedSticker != -1) char = '$char${draft.selectedSticker}';
 
-    // 按需加载自定义底图
     Uint8List? customBytes;
-    if (_customBgPath != null) {
+    final customBgPath = draft.customBackgroundPath;
+    if (customBgPath != null) {
       try {
-        final file = File(_customBgPath!);
+        final file = File(customBgPath);
         if (await file.exists()) {
           customBytes = await file.readAsBytes();
-        } else {
-          _customBgPath = null;
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.remove('customBgPath');
         }
       } catch (e) {
         if (kDebugMode) print('Failed to load custom background: $e');
-        _customBgPath = null;
       }
     }
 
-    final result = await PjskGenerator.pjsk(
-      layers: _layers,
+    return PjskGenerator.pjsk(
+      layers: draft.layers,
       character: char,
       customImageBytes: customBytes,
     );
+  }
 
-    // 只有最新的请求才更新 UI
-    if (currentId == _stickerGenerationId && mounted) {
-      _update(() {
-        _byteData = result;
-      });
+  /// Saves the snapshot and then renders it.
+  Future<void> _savePreferences([StickerDraft? snapshot]) async {
+    final draft = snapshot ?? _captureDraft();
+    final prefs = await SharedPreferences.getInstance();
+    final failures = <String>[];
+    void check(String key, bool ok) {
+      if (!ok) failures.add(key);
+    }
+
+    check(
+      'selectedGroup',
+      await prefs.setString('selectedGroup', draft.selectedGroup ?? ''),
+    );
+    check(
+      'selectedCharacter',
+      await prefs.setString('selectedCharacter', draft.selectedCharacter ?? 'emu'),
+    );
+    check(
+      'selectedSticker',
+      await prefs.setInt('selectedSticker', draft.selectedSticker),
+    );
+    check('character', await prefs.setString('character', draft.character));
+    check('layers', await prefs.setString('layers', jsonEncode(draft.layersJson)));
+    final path = draft.customBackgroundPath;
+    if (path != null && path.isNotEmpty) {
+      check('customBgPath', await prefs.setString('customBgPath', path));
+    } else {
+      check('customBgPath', await prefs.remove('customBgPath'));
+    }
+
+    if (failures.isNotEmpty) {
+      throw PreferenceSaveException(failures);
     }
   }
 
+  /// Persists the snapshot without blocking the caller, reporting failures.
+  void _saveInBackground(StickerDraft snapshot) {
+    unawaited(
+      _savePreferences(snapshot).catchError((Object error) {
+        if (kDebugMode) print('Saving preferences failed: $error');
+        if (!mounted) return;
+        _showSaveFailure();
+      }),
+    );
+  }
+
+  void _showSaveFailure() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(S.of(context).savePreferencesFailed)));
+  }
+
+  /// Schedule a render after the debounce window, persisting immediately.
+  ///
+  /// The draft is captured synchronously, so edits that happen while the render
+  /// is queued still invalidate it through the scheduler's generation counter.
+  void _debouncedCreateSticker() {
+    final draft = _captureDraft();
+    _saveInBackground(draft);
+    _renderScheduler.markDirty(draft);
+  }
+
+  /// Render and persist right away, for discrete document actions.
+  Future<void> _createSticker() async {
+    final draft = _captureDraft();
+    try {
+      await _savePreferences(draft);
+    } catch (error) {
+      if (kDebugMode) print('Saving preferences failed: $error');
+      if (mounted) _showSaveFailure();
+    }
+    await _renderScheduler.renderNow(draft);
+  }
+
   Future<void> _handleImageTap() async {
-    if (_byteData == null) return;
+    final draft = _captureDraft();
+
+    // Editing is debounced, so the visible preview can lag behind the draft.
+    // Export must always save what the user is currently looking at, which means
+    // waiting for a render of *this* draft rather than reusing cached bytes.
+    Uint8List bytes;
+    try {
+      bytes = await _renderScheduler.bytesFor(draft);
+    } on StickerRenderException catch (e) {
+      if (kDebugMode) print('Export aborted: $e');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(S.of(context).exportFailed(e.message))),
+        );
+      }
+      return;
+    }
+
     try {
       final path =
           Platform.isAndroid
@@ -141,10 +214,10 @@ extension _StickerPageLogic on _StickerPageState {
               : 'pjsk_sticker/pjsk_${DateTime.now().millisecondsSinceEpoch}.png';
       final file = File(path);
       await file.create(recursive: true);
-      await file.writeAsBytes(_byteData!);
+      await file.writeAsBytes(bytes);
       if (Platform.isAndroid) {
         await SharePlus.instance.share(
-          ShareParams(files: [XFile.fromData(_byteData!, path: file.path)]),
+          ShareParams(files: [XFile.fromData(bytes, path: file.path)]),
         );
       } else if (Platform.isWindows) {
         await Process.run('explorer.exe', [
@@ -165,6 +238,11 @@ extension _StickerPageLogic on _StickerPageState {
       }
     } catch (e) {
       if (kDebugMode) print(e);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(S.of(context).exportFailed(e.toString()))),
+        );
+      }
     }
   }
 

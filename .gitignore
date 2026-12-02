@@ -47,6 +47,11 @@ app.*.map.json
 # Generated l10n files
 lib/l10n/app_localizations*.dart
 
+# FVM SDK link; the pinned version lives in .fvmrc
+.fvm/flutter_sdk
+.fvm/versions
+.fvm/update_vscode_config
+
 key.jks
 key.properties
 .narrafork/

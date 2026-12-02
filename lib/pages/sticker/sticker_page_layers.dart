@@ -52,14 +52,17 @@ extension _StickerPageLayers on _StickerPageState {
   }
 
   void _toggleLayerLock(String id) {
+    final index = _layers.indexWhere((l) => l.id == id);
+    if (index == -1) {
+      if (kDebugMode) print('Layer with id $id not found');
+      return;
+    }
     _update(() {
-      final index = _layers.indexWhere((l) => l.id == id);
-      if (index == -1) {
-        if (kDebugMode) print('Layer with id $id not found');
-        return;
-      }
       _layers[index].locked = !_layers[index].locked;
     });
+    // Locking changes the document but not the pixels, so persist without
+    // re-rendering. Without this a lock toggle would be lost on restart.
+    _saveInBackground(_captureDraft());
   }
 
   void _duplicateLayer(int index) {

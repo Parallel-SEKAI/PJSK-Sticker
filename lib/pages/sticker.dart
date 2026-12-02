@@ -9,6 +9,9 @@ import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:pasteboard/pasteboard.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:pjsk_sticker/editor/preference_save_exception.dart';
+import 'package:pjsk_sticker/editor/sticker_draft.dart';
+import 'package:pjsk_sticker/editor/sticker_render_scheduler.dart';
 import 'package:pjsk_sticker/font_manager.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/settings.dart';
@@ -53,7 +56,6 @@ class _StickerPageState extends State<StickerPage> {
   final Map<String, GlobalKey> _stickerKeys = {};
 
   // --- 2. 状态变量 ---
-  Timer? _debounceTimer;
   final TextEditingController _contextController = TextEditingController();
   String? _selectedGroup;
   String? _selectedCharacter = "emu";
@@ -61,7 +63,8 @@ class _StickerPageState extends State<StickerPage> {
   String _character = "emu";
   Uint8List? _byteData;
   String? _customBgPath;
-  int _stickerGenerationId = 0;
+
+  late final StickerRenderScheduler _renderScheduler;
 
   List<TextLayer> _layers = [TextLayer(content: "わんだほーい")];
   String? _currentLayerId;
@@ -81,13 +84,22 @@ class _StickerPageState extends State<StickerPage> {
   @override
   void initState() {
     super.initState();
+    _renderScheduler = StickerRenderScheduler(
+      render: _renderDraft,
+      onCommitted: (draft, bytes) {
+        if (!mounted) return;
+        _update(() => _byteData = bytes);
+      },
+    );
     _currentLayerId = _layers.first.id;
     _loadPreferences();
   }
 
   @override
   void dispose() {
-    _debounceTimer?.cancel();
+    // Best-effort final save: the page is going away, so this cannot be awaited.
+    _saveInBackground(_captureDraft());
+    _renderScheduler.dispose();
     _contextController.dispose();
     super.dispose();
   }

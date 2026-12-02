@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:archive/archive.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'sticker.dart';
 
@@ -14,6 +13,12 @@ import 'sticker.dart';
 /// - ZIP 根目录包含 `metadata.json`
 /// - 每个贴纸在 `stickers/<stickerId>/sticker.json`
 /// - 自定义底图保存为 `stickers/<stickerId>/background.png`
+///
+/// 安全约束：
+/// - 所有结构校验失败均抛出 [FormatException]，错误信息为英文（供上层映射本地化文案）
+/// - 归档条目数、解压总量、JSON 体积、底图体积、贴纸数、图层数均有上限
+/// - `stickerId` 只允许字母、数字、`-`、`_`，并据此构造归档内路径
+/// - 归档内引用路径统一分隔符后再校验，拒绝绝对路径、盘符、`..` 片段与空片段
 class StickerConfigArchive {
   static const String kMetadataSchemaUrl =
       'https://raw.githubusercontent.com/Parallel-SEKAI/PJSK-Sticker/main/schemas/pjsk-sticker-pack-v1.schema.json';
@@ -25,17 +30,55 @@ class StickerConfigArchive {
   static const String kStickerJsonFile = 'sticker.json';
   static const String kBackgroundFile = 'background.png';
 
+  /// 单个归档最多承载的贴纸包数量（格式本身为单包结构）
+  static const int kMaxPacksPerArchive = 1;
+
+  /// 单个贴纸包最多包含的贴纸数量
+  static const int kMaxStickersPerPack = 50;
+
+  /// 单个贴纸最多包含的文本图层数量
+  static const int kMaxLayersPerSticker = 64;
+
+  /// ZIP 归档最多包含的条目数量
+  static const int kMaxArchiveEntries = 256;
+
+  /// ZIP 归档解压后的总量上限（64 MiB）
+  static const int kMaxArchiveUncompressedBytes = 64 * 1024 * 1024;
+
+  /// 自定义底图体积上限（8 MiB）
+  static const int kMaxCustomBackgroundBytes = 8 * 1024 * 1024;
+
+  /// metadata.json 体积上限（1 MiB）
+  static const int kMaxMetadataJsonBytes = 1 * 1024 * 1024;
+
+  /// sticker.json 体积上限（1 MiB）
+  static const int kMaxStickerJsonBytes = 1 * 1024 * 1024;
+
+  /// stickerId 最大长度
+  static const int kMaxStickerIdLength = 64;
+
+  /// 归档内相对路径的最大片段数
+  static const int kMaxPathSegments = 8;
+
+  static final RegExp _stickerIdPattern = RegExp(r'^[A-Za-z0-9_-]+$');
+  static final RegExp _hexColorPattern = RegExp(
+    r'^(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$',
+  );
+
   /// 导出单个贴纸配置为 ZIP 字节流
   ///
   /// 参数：
   /// - [packName]: 贴纸包名称
-  /// - [stickerId]: 贴纸 ID（用于文件夹命名）
+  /// - [stickerId]: 贴纸 ID（用于文件夹命名，仅允许字母、数字、`-`、`_`）
   /// - [stickerName]: 贴纸名称（可选）
   /// - [characterId]: 角色 ID（如 "emu"）
   /// - [imageId]: 底图编号（如 14）
-  /// - [layers]: 文本图层列表
+  /// - [layers]: 文本图层列表（不可为空）
   /// - [customBackgroundBytes]: 自定义底图字节流（可选）
   /// - [customBackgroundFilename]: 自定义底图文件名（可选，默认 "background.png"）
+  ///
+  /// 抛出异常：
+  /// - [FormatException]：参数不合法（非法 stickerId、空图层、超限体积等）
   static Uint8List exportSingleSticker({
     required String packName,
     required String stickerId,
@@ -46,58 +89,80 @@ class StickerConfigArchive {
     Uint8List? customBackgroundBytes,
     String? customBackgroundFilename,
   }) {
+    // 1. 参数校验（导出侧快速失败，避免产出坏包）
+    final safeStickerId = _validateStickerId(stickerId, 'stickerId');
+    if (characterId.isEmpty) {
+      throw const FormatException('characterId must not be empty');
+    }
+    _validateLayerCount(layers.length, 'layers');
+    if (customBackgroundBytes != null &&
+        customBackgroundBytes.length > kMaxCustomBackgroundBytes) {
+      throw FormatException(
+        'Custom background is too large: ${customBackgroundBytes.length} '
+        'bytes (limit $kMaxCustomBackgroundBytes bytes)',
+      );
+    }
+    final String? safeBackgroundFilename =
+        customBackgroundBytes == null
+            ? null
+            : _validateEntryFilename(
+              customBackgroundFilename ?? kBackgroundFile,
+              'customBackgroundFilename',
+            );
+
     final archive = Archive();
 
-    // 1. 创建 metadata.json
+    // 2. 创建 metadata.json
     final metadata = {
       '\$schema': kMetadataSchemaUrl,
       'version': kVersion,
       'data': {
         'packName': packName,
         'stickers': [
-          {'id': stickerId, 'name': stickerName},
+          {'id': safeStickerId, 'name': stickerName},
         ],
       },
     };
-    final metadataJson = _encodeJsonPretty(metadata);
+    final metadataJson = _encodeJsonPretty(metadata, kMetadataFile);
     archive.addFile(
       ArchiveFile(kMetadataFile, metadataJson.length, metadataJson),
     );
 
-    // 2. 创建 stickers/<stickerId>/sticker.json
-    final stickerDir = '$kStickersDir/$stickerId';
+    // 3. 创建 stickers/<stickerId>/sticker.json
     final stickerConfig = _buildStickerConfig(
       characterId: characterId,
       imageId: imageId,
       layers: layers,
       hasCustomBackground: customBackgroundBytes != null,
-      customBackgroundFilename: customBackgroundFilename,
+      customBackgroundFilename: safeBackgroundFilename,
     );
-    final stickerJson = _encodeJsonPretty(stickerConfig);
+    final stickerJsonPath = _buildStickerEntryPath(
+      safeStickerId,
+      kStickerJsonFile,
+    );
+    final stickerJson = _encodeJsonPretty(stickerConfig, stickerJsonPath);
     archive.addFile(
-      ArchiveFile(
-        '$stickerDir/$kStickerJsonFile',
-        stickerJson.length,
-        stickerJson,
-      ),
+      ArchiveFile(stickerJsonPath, stickerJson.length, stickerJson),
     );
 
-    // 3. 如果有自定义底图，保存到 stickers/<stickerId>/background.png
-    if (customBackgroundBytes != null) {
-      final filename = customBackgroundFilename ?? kBackgroundFile;
+    // 4. 如果有自定义底图，保存到 stickers/<stickerId>/background.png
+    if (customBackgroundBytes != null && safeBackgroundFilename != null) {
       archive.addFile(
         ArchiveFile(
-          '$stickerDir/$filename',
+          _buildStickerEntryPath(safeStickerId, safeBackgroundFilename),
           customBackgroundBytes.length,
           customBackgroundBytes,
         ),
       );
     }
 
-    // 4. 编码为 ZIP
+    // 5. 编码为 ZIP
     final zipEncoder = ZipEncoder();
     final zipBytes = zipEncoder.encode(archive);
-    return Uint8List.fromList(zipBytes!);
+    if (zipBytes == null) {
+      throw const FormatException('Failed to encode archive');
+    }
+    return Uint8List.fromList(zipBytes);
   }
 
   /// 从 ZIP 字节流导入贴纸配置
@@ -114,84 +179,140 @@ class StickerConfigArchive {
   ///   - `customBackgroundFilename`: 自定义底图文件名（如果有）
   ///
   /// 抛出异常：
-  /// - 如果 ZIP 格式无效
-  /// - 如果缺少必需文件
-  /// - 如果 JSON 格式无效
-  /// - 如果路径不安全
+  /// - [FormatException]：ZIP 结构异常、条目数量/体积超限、缺少必需文件、
+  ///   JSON 结构或字段类型错误、stickerId 不合法或重复、路径不安全
   static Map<String, dynamic> importFromZip(Uint8List zipBytes) {
     // 1. 解码 ZIP
     final archive = ZipDecoder().decodeBytes(zipBytes);
 
-    // 2. 读取 metadata.json
-    final metadataFile = archive.findFile(kMetadataFile);
-    if (metadataFile == null) {
-      throw Exception('Missing $kMetadataFile in archive');
-    }
-    final metadataJson = utf8.decode(metadataFile.content as List<int>);
-    final metadata = jsonDecode(metadataJson) as Map<String, dynamic>;
+    // 2. 校验归档整体规模
+    _validateArchiveLimits(archive);
 
-    // 3. 验证 metadata 结构
+    // 3. 读取并解析 metadata.json
+    final metadataBytes = _readEntryBytes(
+      archive,
+      kMetadataFile,
+      kMaxMetadataJsonBytes,
+    );
+    final metadata = _decodeJsonObject(metadataBytes, kMetadataFile);
     _validateMetadata(metadata);
 
-    final data = metadata['data'] as Map<String, dynamic>;
-    final packName = data['packName'] as String;
-    final stickersMeta = data['stickers'] as List<dynamic>;
+    final data = _asMap(metadata['data'], 'metadata.data');
+    _validatePackCount(metadata, data);
+
+    final packName = _requireString(
+      data,
+      'packName',
+      'metadata.data',
+      allowEmpty: true,
+    );
+    final stickersMeta = _asList(
+      data['stickers'],
+      'metadata.data.stickers',
+      allowMissing: false,
+    );
+    if (stickersMeta.isEmpty) {
+      throw const FormatException('metadata.data.stickers must not be empty');
+    }
+    if (stickersMeta.length > kMaxStickersPerPack) {
+      throw FormatException(
+        'Too many stickers in pack: ${stickersMeta.length} '
+        '(limit $kMaxStickersPerPack)',
+      );
+    }
 
     // 4. 解析每个贴纸
     final stickers = <Map<String, dynamic>>[];
-    for (final stickerMeta in stickersMeta) {
-      final stickerId = stickerMeta['id'] as String;
-      final stickerName = stickerMeta['name'] as String?;
+    final seenIds = <String>{};
+    for (var index = 0; index < stickersMeta.length; index++) {
+      final metaLabel = 'metadata.data.stickers[$index]';
+      final stickerMeta = _asMap(stickersMeta[index], metaLabel);
+      final stickerId = _validateStickerId(
+        _requireString(stickerMeta, 'id', metaLabel, allowEmpty: false),
+        '$metaLabel.id',
+      );
+      if (!seenIds.add(stickerId)) {
+        throw FormatException(
+          'Duplicate sticker id "$stickerId" in metadata.data.stickers',
+        );
+      }
+      final stickerName = _optionalString(stickerMeta, 'name', metaLabel);
 
       // 读取 sticker.json
-      final stickerDir = '$kStickersDir/$stickerId';
-      final stickerJsonPath = '$stickerDir/$kStickerJsonFile';
-      final stickerFile = archive.findFile(stickerJsonPath);
-      if (stickerFile == null) {
-        throw Exception('Missing $stickerJsonPath in archive');
-      }
-
-      final stickerJson = utf8.decode(stickerFile.content as List<int>);
-      final stickerConfig = jsonDecode(stickerJson) as Map<String, dynamic>;
+      final stickerJsonPath = _buildStickerEntryPath(
+        stickerId,
+        kStickerJsonFile,
+      );
+      final stickerBytes = _readEntryBytes(
+        archive,
+        stickerJsonPath,
+        kMaxStickerJsonBytes,
+      );
+      final stickerConfig = _decodeJsonObject(stickerBytes, stickerJsonPath);
 
       // 验证 sticker.json 结构
-      _validateStickerConfig(stickerConfig);
+      _validateStickerConfig(stickerConfig, stickerJsonPath);
 
-      final stickerData = stickerConfig['data'] as Map<String, dynamic>;
-      final characterId = stickerData['characterId'] as String;
-      final background = stickerData['background'] as Map<String, dynamic>;
-      final layersJson = stickerData['layers'] as List<dynamic>;
+      final stickerData = _asMap(
+        stickerConfig['data'],
+        '$stickerJsonPath: data',
+      );
+      final characterId = _requireString(
+        stickerData,
+        'characterId',
+        '$stickerJsonPath: data',
+        allowEmpty: false,
+      );
+      final background = _asMap(
+        stickerData['background'],
+        '$stickerJsonPath: data.background',
+      );
+      final layersJson = _asList(
+        stickerData['layers'],
+        '$stickerJsonPath: data.layers',
+        allowMissing: false,
+      );
+      _validateLayerCount(layersJson.length, '$stickerJsonPath: data.layers');
 
       // 解析背景
       int? imageId;
       Uint8List? customBackgroundBytes;
       String? customBackgroundFilename;
 
-      final bgType = background['type'] as String;
+      final bgLabel = '$stickerJsonPath: data.background';
+      final bgType = _requireString(
+        background,
+        'type',
+        bgLabel,
+        allowEmpty: false,
+      );
       if (bgType == 'asset') {
-        imageId = background['imageId'] as int;
+        imageId = _requireInt(background, 'imageId', bgLabel);
       } else if (bgType == 'custom') {
-        final bgFile = background['file'] as String;
-        // 安全检查：禁止路径遍历
-        _validateFilePath(bgFile);
-        final bgPath = '$stickerDir/$bgFile';
-        final bgArchiveFile = archive.findFile(bgPath);
-        if (bgArchiveFile == null) {
-          throw Exception('Missing custom background file: $bgPath');
-        }
-        customBackgroundBytes = Uint8List.fromList(
-          bgArchiveFile.content as List<int>,
+        // 兼容旧归档：底图文件允许位于贴纸目录的子目录中（相对路径）
+        final bgFile = _validateFilePath(
+          _requireString(background, 'file', bgLabel, allowEmpty: false),
+          '$bgLabel.file',
+        );
+        final bgPath = _buildStickerNestedPath(stickerId, bgFile);
+        customBackgroundBytes = _readEntryBytes(
+          archive,
+          bgPath,
+          kMaxCustomBackgroundBytes,
         );
         customBackgroundFilename = bgFile;
       } else {
-        throw Exception('Unknown background type: $bgType');
+        throw FormatException(
+          'Unknown background type "$bgType" in $stickerJsonPath',
+        );
       }
 
       // 解析图层
-      final layers =
-          layersJson.map((layerJson) {
-            return _parseLayer(layerJson as Map<String, dynamic>);
-          }).toList();
+      final layers = <TextLayer>[];
+      for (var i = 0; i < layersJson.length; i++) {
+        final layerLabel = '$stickerJsonPath: data.layers[$i]';
+        layers.add(_parseLayer(_asMap(layersJson[i], layerLabel), layerLabel));
+      }
 
       stickers.add({
         'id': stickerId,
@@ -256,97 +377,428 @@ class StickerConfigArchive {
   }
 
   /// 解析图层 JSON 为 TextLayer
-  static TextLayer _parseLayer(Map<String, dynamic> json) {
-    final position = json['position'] as Map<String, dynamic>;
-    final color = json['color'] as Map<String, dynamic>;
-    final bend = json['bend'] as Map<String, dynamic>? ?? {};
+  ///
+  /// 所有字段均为显式类型检查，失败抛出 [FormatException]。
+  static TextLayer _parseLayer(Map<String, dynamic> json, String label) {
+    final position = _asMap(json['position'], '$label.position');
+    final color = _asMap(json['color'], '$label.color');
+    final rawBend = json['bend'];
+    final bend =
+        rawBend == null
+            ? const <String, dynamic>{}
+            : _asMap(rawBend, '$label.bend');
+
+    final useCustomColor = _requireBool(color, 'custom', '$label.color');
+    final Color customColor;
+    if (useCustomColor) {
+      customColor = _hexToColor(
+        _requireString(color, 'value', '$label.color', allowEmpty: false),
+        '$label.color.value',
+      );
+    } else {
+      customColor = const Color(0xFFDDAACC);
+    }
 
     return TextLayer(
-      id: json['id'] as String,
-      content: json['content'] as String,
+      id: _requireString(json, 'id', label, allowEmpty: true),
+      content: _requireString(json, 'content', label, allowEmpty: true),
       pos: Offset(
-        (position['x'] as num).toDouble(),
-        (position['y'] as num).toDouble(),
+        _requireNum(position, 'x', '$label.position'),
+        _requireNum(position, 'y', '$label.position'),
       ),
-      lean: (json['rotation'] as num).toDouble(),
-      fontSize: (json['fontSize'] as num).toDouble(),
-      edgeSize: json['strokeWidth'] as int,
-      font: json['fontIndex'] as int,
-      useCustomColor: color['custom'] as bool,
-      customColor:
-          color['custom'] == true
-              ? _hexToColor(color['value'] as String)
-              : const Color(0xFFDDAACC),
-      opacity: (json['opacity'] as num).toDouble(),
-      visible: json['visible'] as bool,
-      locked: json['locked'] as bool,
-      bendCurvature: (bend['curvature'] as num?)?.toDouble() ?? 0.0,
-      bendSpacing: (bend['spacing'] as num?)?.toDouble() ?? 0.0,
+      lean: _requireNum(json, 'rotation', label),
+      fontSize: _requireNum(json, 'fontSize', label),
+      edgeSize: _requireInt(json, 'strokeWidth', label),
+      font: _requireInt(json, 'fontIndex', label),
+      useCustomColor: useCustomColor,
+      customColor: customColor,
+      opacity: _requireNum(json, 'opacity', label),
+      visible: _requireBool(json, 'visible', label),
+      locked: _requireBool(json, 'locked', label),
+      bendCurvature: _optionalNum(bend, 'curvature', '$label.bend'),
+      bendSpacing: _optionalNum(bend, 'spacing', '$label.bend'),
     );
   }
 
   /// 验证 metadata.json 结构
   static void _validateMetadata(Map<String, dynamic> metadata) {
-    if (!metadata.containsKey('\$schema')) {
-      throw Exception('Missing \$schema in metadata');
+    for (final key in const ['\$schema', 'version', 'data']) {
+      if (!metadata.containsKey(key)) {
+        throw FormatException('Missing $key in metadata');
+      }
     }
-    if (!metadata.containsKey('version')) {
-      throw Exception('Missing version in metadata');
-    }
-    if (!metadata.containsKey('data')) {
-      throw Exception('Missing data in metadata');
-    }
-
-    final data = metadata['data'] as Map<String, dynamic>;
+    final data = _asMap(metadata['data'], 'metadata.data');
     if (!data.containsKey('packName')) {
-      throw Exception('Missing packName in metadata.data');
+      throw const FormatException('Missing packName in metadata.data');
     }
     if (!data.containsKey('stickers')) {
-      throw Exception('Missing stickers in metadata.data');
+      throw const FormatException('Missing stickers in metadata.data');
     }
+  }
+
+  /// 验证单包约束
+  ///
+  /// 归档格式本身是单包结构；若出现 `packs` 列表则额外限制其条目数。
+  static void _validatePackCount(
+    Map<String, dynamic> metadata,
+    Map<String, dynamic> data,
+  ) {
+    final containers = <String, Map<String, dynamic>>{
+      'metadata': metadata,
+      'metadata.data': data,
+    };
+    containers.forEach((label, container) {
+      final packs = container['packs'];
+      if (packs == null) return;
+      if (packs is! List) {
+        throw FormatException('$label.packs must be a JSON array');
+      }
+      if (packs.length > kMaxPacksPerArchive) {
+        throw FormatException(
+          'Too many sticker packs: ${packs.length} '
+          '(limit $kMaxPacksPerArchive)',
+        );
+      }
+    });
   }
 
   /// 验证 sticker.json 结构
-  static void _validateStickerConfig(Map<String, dynamic> config) {
-    if (!config.containsKey('\$schema')) {
-      throw Exception('Missing \$schema in sticker config');
+  static void _validateStickerConfig(
+    Map<String, dynamic> config,
+    String label,
+  ) {
+    for (final key in const ['\$schema', 'version', 'data']) {
+      if (!config.containsKey(key)) {
+        throw FormatException('Missing $key in $label');
+      }
     }
-    if (!config.containsKey('version')) {
-      throw Exception('Missing version in sticker config');
+    final data = _asMap(config['data'], '$label: data');
+    if (!data.containsKey('characterId')) {
+      throw FormatException('Missing characterId in $label');
     }
-    if (!config.containsKey('data')) {
-      throw Exception('Missing data in sticker config');
-    }
-
-    final data = config['data'] as Map<String, dynamic>;
     if (!data.containsKey('background')) {
-      throw Exception('Missing background in sticker config');
+      throw FormatException('Missing background in $label');
     }
     if (!data.containsKey('layers')) {
-      throw Exception('Missing layers in sticker config');
+      throw FormatException('Missing layers in $label');
     }
   }
 
-  /// 验证文件路径安全性
+  /// 校验归档整体规模（条目数与解压总量）
+  static void _validateArchiveLimits(Archive archive) {
+    final files = archive.files;
+    if (files.isEmpty) {
+      throw const FormatException('Archive contains no entries');
+    }
+    if (files.length > kMaxArchiveEntries) {
+      throw FormatException(
+        'Archive contains too many entries: ${files.length} '
+        '(limit $kMaxArchiveEntries)',
+      );
+    }
+    var totalBytes = 0;
+    for (final file in files) {
+      final content = file.content;
+      final size = content is List<int> ? content.length : file.size;
+      if (size > 0) {
+        totalBytes += size;
+      }
+    }
+    if (totalBytes > kMaxArchiveUncompressedBytes) {
+      throw FormatException(
+        'Archive expands to too many bytes: $totalBytes '
+        '(limit $kMaxArchiveUncompressedBytes bytes)',
+      );
+    }
+  }
+
+  /// 读取归档内某个条目并校验体积上限
+  static Uint8List _readEntryBytes(
+    Archive archive,
+    String path,
+    int maxBytes,
+  ) {
+    final file = archive.findFile(path);
+    if (file == null) {
+      throw FormatException('Missing entry "$path" in archive');
+    }
+    final content = file.content;
+    if (content is! List<int>) {
+      throw FormatException('Entry "$path" is not a regular file');
+    }
+    final bytes = Uint8List.fromList(content);
+    if (bytes.length > maxBytes) {
+      throw FormatException(
+        'Entry "$path" is too large: ${bytes.length} bytes '
+        '(limit $maxBytes bytes)',
+      );
+    }
+    return bytes;
+  }
+
+  /// 解码 UTF-8 JSON 对象，失败抛出 [FormatException]
+  static Map<String, dynamic> _decodeJsonObject(
+    Uint8List bytes,
+    String label,
+  ) {
+    String text;
+    try {
+      text = utf8.decode(bytes);
+    } on FormatException {
+      throw FormatException('$label is not valid UTF-8 text');
+    }
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(text);
+    } on FormatException catch (e) {
+      throw FormatException('$label is not valid JSON: ${e.message}');
+    }
+    if (decoded is! Map<String, dynamic>) {
+      throw FormatException('$label must contain a JSON object');
+    }
+    return decoded;
+  }
+
+  /// 转换为 JSON 对象，类型不匹配抛出 [FormatException]
+  static Map<String, dynamic> _asMap(dynamic value, String label) {
+    if (value is! Map<String, dynamic>) {
+      throw FormatException('$label must be a JSON object');
+    }
+    return value;
+  }
+
+  /// 转换为 JSON 数组，类型不匹配抛出 [FormatException]
+  static List<dynamic> _asList(
+    dynamic value,
+    String label, {
+    required bool allowMissing,
+  }) {
+    if (value == null) {
+      if (allowMissing) return const <dynamic>[];
+      throw FormatException('$label is missing');
+    }
+    if (value is! List) {
+      throw FormatException('$label must be a JSON array');
+    }
+    return value;
+  }
+
+  /// 读取必需的字符串字段
+  static String _requireString(
+    Map<String, dynamic> json,
+    String key,
+    String label, {
+    required bool allowEmpty,
+  }) {
+    final value = json[key];
+    if (value == null) {
+      throw FormatException('$label.$key is missing');
+    }
+    if (value is! String) {
+      throw FormatException('$label.$key must be a string');
+    }
+    if (!allowEmpty && value.isEmpty) {
+      throw FormatException('$label.$key must not be empty');
+    }
+    return value;
+  }
+
+  /// 读取可选的字符串字段
+  static String? _optionalString(
+    Map<String, dynamic> json,
+    String key,
+    String label,
+  ) {
+    final value = json[key];
+    if (value == null) return null;
+    if (value is! String) {
+      throw FormatException('$label.$key must be a string');
+    }
+    return value;
+  }
+
+  /// 读取必需的数值字段
+  static double _requireNum(
+    Map<String, dynamic> json,
+    String key,
+    String label,
+  ) {
+    final value = json[key];
+    if (value == null) {
+      throw FormatException('$label.$key is missing');
+    }
+    if (value is! num) {
+      throw FormatException('$label.$key must be a number');
+    }
+    return value.toDouble();
+  }
+
+  /// 读取可选的数值字段（缺失时为 0）
+  static double _optionalNum(
+    Map<String, dynamic> json,
+    String key,
+    String label,
+  ) {
+    final value = json[key];
+    if (value == null) return 0.0;
+    if (value is! num) {
+      throw FormatException('$label.$key must be a number');
+    }
+    return value.toDouble();
+  }
+
+  /// 读取必需的整数字段（接受整数值的 num）
+  static int _requireInt(
+    Map<String, dynamic> json,
+    String key,
+    String label,
+  ) {
+    final value = json[key];
+    if (value == null) {
+      throw FormatException('$label.$key is missing');
+    }
+    if (value is int) return value;
+    // 仅接受有限且无小数部分的 double（JSON 中 14.0 等价于 14）
+    if (value is double && value.isFinite && value == value.truncateToDouble()) {
+      return value.toInt();
+    }
+    throw FormatException('$label.$key must be an integer');
+  }
+
+  /// 读取必需的布尔字段
+  static bool _requireBool(
+    Map<String, dynamic> json,
+    String key,
+    String label,
+  ) {
+    final value = json[key];
+    if (value == null) {
+      throw FormatException('$label.$key is missing');
+    }
+    if (value is! bool) {
+      throw FormatException('$label.$key must be a boolean');
+    }
+    return value;
+  }
+
+  /// 校验贴纸 ID 安全性与长度
+  static String _validateStickerId(String id, String label) {
+    if (id.isEmpty) {
+      throw FormatException('$label must not be empty');
+    }
+    if (id.length > kMaxStickerIdLength) {
+      throw FormatException(
+        '$label must not be longer than $kMaxStickerIdLength characters',
+      );
+    }
+    if (!_stickerIdPattern.hasMatch(id)) {
+      throw FormatException(
+        '$label may only contain letters, digits, "-" and "_": "$id"',
+      );
+    }
+    return id;
+  }
+
+  /// 校验图层数量
+  static void _validateLayerCount(int count, String label) {
+    if (count == 0) {
+      throw FormatException('$label must not be empty');
+    }
+    if (count > kMaxLayersPerSticker) {
+      throw FormatException(
+        '$label contains too many layers: $count '
+        '(limit $kMaxLayersPerSticker)',
+      );
+    }
+  }
+
+  /// 构造贴纸目录：`stickers/<stickerId>`
+  static String _buildStickerDir(String stickerId) {
+    return '$kStickersDir/${_validateStickerId(stickerId, 'stickerId')}';
+  }
+
+  /// 构造贴纸目录内的条目路径：`stickers/<stickerId>/<fileName>`
   ///
-  /// 禁止：
-  /// - 路径遍历（`../`）
-  /// - 绝对路径（以 `/` 开头）
+  /// [fileName] 必须是经过校验的单片段文件名。
+  static String _buildStickerEntryPath(String stickerId, String fileName) {
+    final safeFileName = _validateEntryFilename(fileName, 'fileName');
+    return '${_buildStickerDir(stickerId)}/$safeFileName';
+  }
+
+  /// 校验并规范化归档内的单片段文件名
+  static String _validateEntryFilename(String fileName, String label) {
+    final normalized = _validateFilePath(fileName, label);
+    if (normalized.contains('/')) {
+      throw FormatException('$label must not contain directory separators');
+    }
+    return normalized;
+  }
+
+  /// 构造贴纸目录下的条目路径：`stickers/<stickerId>/<relativePath>`
+  ///
+  /// [relativePath] 必须是经过 [_validateFilePath] 校验的相对路径，
+  /// 因此拼接后不可能越出 `stickers/` 目录。
+  static String _buildStickerNestedPath(
+    String stickerId,
+    String relativePath,
+  ) {
+    final normalized = _validateFilePath(relativePath, 'relativePath');
+    return '${_buildStickerDir(stickerId)}/$normalized';
+  }
+
+  /// 校验并规范化归档内的相对路径
+  ///
+  /// 返回统一使用 `/` 作为分隔符的相对路径。拒绝：
   /// - 空路径
-  static void _validateFilePath(String path) {
+  /// - 控制字符（含 NUL）
+  /// - 绝对路径（`/foo`、`\foo`）
+  /// - 盘符或冒号（`C:\foo`、`C:foo`）
+  /// - 任何 `..` / `.` 片段（路径遍历）
+  /// - 空片段（`a//b`、`a/`、`a\`）
+  /// - 超过 [kMaxPathSegments] 个片段
+  static String _validateFilePath(String path, String label) {
     if (path.isEmpty) {
-      throw Exception('Empty file path');
+      throw FormatException('$label must not be empty');
     }
-    if (path.startsWith('/')) {
-      throw Exception('Absolute path not allowed: $path');
+    for (final unit in path.codeUnits) {
+      if (unit == 0x00 || unit < 0x20 || unit == 0x7f) {
+        throw FormatException('$label must not contain control characters');
+      }
     }
-    if (path.contains('../')) {
-      throw Exception('Path traversal not allowed: $path');
+    final normalized = path.replaceAll('\\', '/');
+    if (normalized.startsWith('/')) {
+      throw FormatException(
+        'Absolute paths are not allowed in $label: "$path"',
+      );
     }
-    // 额外检查：Windows 绝对路径
-    if (path.contains(':')) {
-      throw Exception('Absolute path not allowed: $path');
+    if (normalized.contains(':')) {
+      throw FormatException(
+        'Drive letters and absolute paths are not allowed in $label: "$path"',
+      );
     }
+    final segments = normalized.split('/');
+    if (segments.length > kMaxPathSegments) {
+      throw FormatException(
+        '$label has too many path segments: ${segments.length} '
+        '(limit $kMaxPathSegments)',
+      );
+    }
+    for (final segment in segments) {
+      if (segment.isEmpty) {
+        throw FormatException('$label contains an empty path segment: "$path"');
+      }
+      if (segment == '.') {
+        throw FormatException(
+          '$label contains a self-referencing path segment: "$path"',
+        );
+      }
+      if (segment == '..') {
+        throw FormatException(
+          'Path traversal is not allowed in $label: "$path"',
+        );
+      }
+    }
+    return segments.join('/');
   }
 
   /// 将 Color 转换为十六进制字符串（#RRGGBB 或 #AARRGGBB）
@@ -371,18 +823,31 @@ class StickerConfigArchive {
   }
 
   /// 将十六进制字符串转换为 Color
-  static Color _hexToColor(String hex) {
-    hex = hex.replaceAll('#', '');
-    if (hex.length == 6) {
-      hex = 'FF$hex'; // 添加完全不透明的 alpha
+  ///
+  /// 接受 `#RRGGBB`、`#AARRGGBB`（`#` 可省略），格式非法抛出 [FormatException]。
+  static Color _hexToColor(String hex, String label) {
+    final value = hex.startsWith('#') ? hex.substring(1) : hex;
+    if (!_hexColorPattern.hasMatch(value)) {
+      throw FormatException(
+        '$label must be a "#RRGGBB" or "#AARRGGBB" color: "$hex"',
+      );
     }
-    return Color(int.parse(hex, radix: 16));
+    final normalized = value.length == 6 ? 'FF$value' : value;
+    return Color(int.parse(normalized, radix: 16));
   }
 
-  /// 编码 JSON 为格式化字符串
-  static Uint8List _encodeJsonPretty(Map<String, dynamic> json) {
+  /// 编码 JSON 为格式化字符串并校验体积上限
+  static Uint8List _encodeJsonPretty(Map<String, dynamic> json, String label) {
     const encoder = JsonEncoder.withIndent('  ');
     final jsonString = encoder.convert(json);
-    return Uint8List.fromList(utf8.encode(jsonString));
+    final bytes = Uint8List.fromList(utf8.encode(jsonString));
+    final maxBytes =
+        label == kMetadataFile ? kMaxMetadataJsonBytes : kMaxStickerJsonBytes;
+    if (bytes.length > maxBytes) {
+      throw FormatException(
+        '$label is too large: ${bytes.length} bytes (limit $maxBytes bytes)',
+      );
+    }
+    return bytes;
   }
 }

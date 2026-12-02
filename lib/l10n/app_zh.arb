@@ -127,6 +127,12 @@
   "checkForUpdates": "检查更新",
   "checkingForUpdates": "正在检查更新...",
   "alreadyLatestVersion": "当前已是最新版本",
+  "ignoredUpdateVersion": "已忽略版本 {version}，如需更新请前往发布页面",
+  "@ignoredUpdateVersion": {
+    "placeholders": {
+      "version": { "type": "String" }
+    }
+  },
   "updateCheckFailed": "检查更新失败，请稍后重试",
   "newVersionFound": "发现新版本 {version}",
   "@newVersionFound": {
@@ -230,5 +236,6 @@
   "fromLocal": "从本地选择",
   "fontFileTooLargeHint": "大型字体文件可能需要较长时间复制。",
   "continueButton": "继续",
-  "multipleFilesSelected": "请一次只选择一个字体文件"
+  "multipleFilesSelected": "请一次只选择一个字体文件",
+  "savePreferencesFailed": "无法保存草稿，请重试"
 }
