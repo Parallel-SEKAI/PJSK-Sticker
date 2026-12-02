@@ -7,7 +7,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_colorpicker/flutter_colorpicker.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:pasteboard/pasteboard.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pjsk_sticker/editor/preference_save_exception.dart';
 import 'package:pjsk_sticker/editor/sticker_draft.dart';
@@ -18,6 +17,7 @@ import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/settings.dart';
 import 'package:pjsk_sticker/sticker.dart';
 import 'package:pjsk_sticker/sticker_config_archive.dart';
+import 'package:pjsk_sticker/sticker_image_save_service.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 

@@ -237,5 +237,6 @@
   "fontFileTooLargeHint": "大型字体文件可能需要较长时间复制。",
   "continueButton": "继续",
   "multipleFilesSelected": "请一次只选择一个字体文件",
-  "savePreferencesFailed": "无法保存草稿，请重试"
+  "savePreferencesFailed": "无法保存草稿，请重试",
+  "exportUnavailable": "无法在此平台保存图片"
 }

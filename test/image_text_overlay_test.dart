@@ -131,6 +131,53 @@ void main() {
       }
     });
 
+    test('multi-line curved text keeps line order and blank lines', () async {
+      const imageSize = 320;
+      final recorder = ui.PictureRecorder();
+      ui.Canvas(recorder).drawColor(const Color(0xFF000000), ui.BlendMode.src);
+      final picture = recorder.endRecording();
+      final background = await picture.toImage(imageSize, imageSize);
+      picture.dispose();
+      final png = (await background.toByteData(
+        format: ui.ImageByteFormat.png,
+      ))!;
+      background.dispose();
+
+      Future<Uint8List> render(String content) {
+        return ImageTextOverlay.generateStickerFromBytes(
+          imageBytes: Uint8List.sublistView(png),
+          layers: [
+            TextOverlayLayer(
+              content: content,
+              fontFamilyName: 'Ahem',
+              fontBytes: Uint8List(0),
+              pos: const Offset(40, 40),
+              lean: 0,
+              fontSize: 24,
+              edgeSize: 0,
+              color: const Color(0xFFFF0000),
+              bendCurvature: 0.004,
+            ),
+          ],
+        );
+      }
+
+      final singleLine = await _redPixelBounds(await render('HH'));
+      final twoLines = await _redPixelBounds(await render('HH\nHH'));
+      final withBlankLine = await _redPixelBounds(await render('HH\n\nHH'));
+
+      expect(singleLine.isEmpty, false, reason: 'single line must be visible');
+      expect(twoLines.isEmpty, false, reason: 'two lines must be visible');
+
+      // A second line adds height below the first, never above it.
+      expect(twoLines.top, closeTo(singleLine.top, 4));
+      expect(twoLines.height, greaterThan(singleLine.height * 1.5));
+      // A blank line still occupies its row, pushing the last line further down.
+      expect(withBlankLine.isEmpty, false);
+      expect(withBlankLine.height, greaterThan(twoLines.height));
+      expect(withBlankLine.top, closeTo(twoLines.top, 4));
+    });
+
     group('bendCurvature and bendSpacing rendering tests', () {
       test(
         'bendCurvature = 0 and bendSpacing > 0 should generate valid PNG',

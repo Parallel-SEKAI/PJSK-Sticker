@@ -199,51 +199,51 @@ extension _StickerPageLogic on _StickerPageState {
       bytes = await _renderScheduler.bytesFor(draft);
     } on StickerRenderException catch (e) {
       if (kDebugMode) print('Export aborted: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(S.of(context).exportFailed(e.message))),
-        );
-      }
+      if (mounted) _showExportFailure(S.of(context).exportFailed(e.message));
       return;
     }
 
+    final fileName = 'pjsk_${DateTime.now().millisecondsSinceEpoch}.png';
     try {
-      final path =
-          Platform.isAndroid
-              ? '/storage/emulated/0/Pictures/pjsk_sticker/pjsk_${DateTime.now().millisecondsSinceEpoch}.png'
-              : 'pjsk_sticker/pjsk_${DateTime.now().millisecondsSinceEpoch}.png';
-      final file = File(path);
-      await file.create(recursive: true);
-      await file.writeAsBytes(bytes);
-      if (Platform.isAndroid) {
-        await SharePlus.instance.share(
-          ShareParams(files: [XFile.fromData(bytes, path: file.path)]),
-        );
-      } else if (Platform.isWindows) {
-        await Process.run('explorer.exe', [
-          '/select,${file.path.replaceAll('/', '\\')}',
-        ]);
-        Pasteboard.writeFiles([file.path.replaceAll('/', '\\')]);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              Platform.isAndroid
-                  ? S.of(context).savedToGallery
-                  : S.of(context).copiedAndSaved,
+      final result = await const StickerImageSaveService().savePng(
+        pngBytes: bytes,
+        fileName: fileName,
+        shareText: S.of(context).appTitle,
+      );
+      if (!mounted) return;
+      switch (result.status) {
+        case StickerSaveStatus.saved:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                Platform.isAndroid
+                    ? S.of(context).savedToGallery
+                    : S.of(context).savedToPath(result.location ?? fileName),
+              ),
             ),
-          ),
-        );
+          );
+        case StickerSaveStatus.cancelled:
+          // The user dismissed the share sheet; saying "saved" would be a lie.
+          break;
+        case StickerSaveStatus.unavailable:
+          _showExportFailure(
+            S.of(context).exportFailed(S.of(context).exportUnavailable),
+          );
       }
+    } on StickerSaveException catch (e) {
+      if (kDebugMode) print('Export failed: $e');
+      if (mounted) _showExportFailure(S.of(context).exportFailed(e.message));
     } catch (e) {
-      if (kDebugMode) print(e);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(S.of(context).exportFailed(e.toString()))),
-        );
-      }
+      if (kDebugMode) print('Export failed: $e');
+      if (mounted) _showExportFailure(S.of(context).exportFailed(e.toString()));
     }
+  }
+
+  void _showExportFailure(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   // --- 6. 辅助方法 ---

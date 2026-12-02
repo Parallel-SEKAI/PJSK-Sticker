@@ -152,5 +152,6 @@
   "fontFileTooLargeHint": "大きなフォントファイルはコピーに時間がかかる場合があります。",
   "continueButton": "続ける",
   "multipleFilesSelected": "フォントファイルは1つだけ選択してください",
-  "savePreferencesFailed": "作業内容を保存できませんでした。もう一度お試しください。"
+  "savePreferencesFailed": "作業内容を保存できませんでした。もう一度お試しください。",
+  "exportUnavailable": "このプラットフォームでは画像を保存できません"
 }
