@@ -3,10 +3,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/sticker.dart';
 
-/// Pumps the sticker editor with localization and a surface large enough that
-/// the controls driven by tests are laid out.
-Future<void> pumpEditor(WidgetTester tester) async {
-  tester.view.physicalSize = const Size(1200, 2400);
+/// Pumps the sticker editor with localization at a given window size.
+///
+/// Editor controls are laid out below the preview, so the default 800x600 test
+/// surface is too small; callers pass an explicit size instead.
+Future<void> pumpEditor(
+  WidgetTester tester, {
+  Size size = const Size(1200, 2400),
+  double textScale = 1.0,
+}) async {
+  tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
 
@@ -14,6 +20,14 @@ Future<void> pumpEditor(WidgetTester tester) async {
     MaterialApp(
       localizationsDelegates: S.localizationsDelegates,
       supportedLocales: S.supportedLocales,
+      builder: (context, child) {
+        return MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(textScale)),
+          child: child!,
+        );
+      },
       home: const StickerPage(),
     ),
   );

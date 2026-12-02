@@ -73,9 +73,11 @@ extension _StickerPageLayers on _StickerPageState {
 
     _update(() {
       final originalLayer = _layers[index];
-      // 由于 copyWith 会保留原 id，需要创建一个新的 TextLayer
+      // Duplicating copies the rendered content verbatim. The "copy" suffix is a
+      // localized label that only makes sense in the layer list, so it must not
+      // leak into the sticker text itself.
       final duplicatedLayer = TextLayer(
-        content: "${originalLayer.content}${S.of(context).copyLayerSuffix}",
+        content: originalLayer.content,
         pos: originalLayer.pos,
         lean: originalLayer.lean,
         fontSize: originalLayer.fontSize,
