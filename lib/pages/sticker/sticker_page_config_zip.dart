@@ -109,9 +109,13 @@ extension _StickerPageConfigZip on _StickerPageState {
   }
 
   /// 导入配置 ZIP
+  ///
+  /// The archive is parsed and its background staged *before* anything is
+  /// committed, so a broken package leaves the current draft untouched.
   Future<void> _importConfigZip() async {
     if (!mounted) return;
 
+    File? stagedBackground;
     try {
       // 1. 选择文件
       final FilePickerResult? result = await FilePicker.platform.pickFiles(
@@ -123,41 +127,55 @@ extension _StickerPageConfigZip on _StickerPageState {
       if (result == null || result.files.isEmpty) return;
 
       final PlatformFile file = result.files.first;
-      if (file.bytes == null) {
-        throw Exception('无法读取文件内容');
+      final bytes = file.bytes;
+      if (bytes == null) {
+        throw const ConfigParseException('Could not read the selected file');
       }
 
-      // 2. 调用核心服务导入
-      final importResult = StickerConfigArchive.importFromZip(file.bytes!);
-      final stickers = importResult['stickers'] as List<dynamic>;
-
-      if (stickers.isEmpty) {
-        throw Exception('ZIP 文件中没有贴纸配置');
+      // 2. Parse and validate the archive.
+      final importResult = StickerConfigArchive.importFromZip(bytes);
+      final stickers = importResult['stickers'];
+      if (stickers is! List || stickers.isEmpty) {
+        throw const ConfigParseException('The archive contains no stickers');
+      }
+      final stickerData = stickers.first;
+      if (stickerData is! Map<String, dynamic>) {
+        throw const ConfigParseException('Malformed sticker entry');
       }
 
-      // 取第一个贴纸
-      final stickerData = stickers.first as Map<String, dynamic>;
-      String? customBgPath;
+      final rawLayers = stickerData['layers'];
+      if (rawLayers is! List || rawLayers.isEmpty) {
+        throw const ConfigParseException('The sticker has no text layers');
+      }
 
-      // 如果有自定义底图，保存到应用目录
-      if (stickerData['customBackgroundBytes'] != null) {
-        final bgBytes = stickerData['customBackgroundBytes'] as Uint8List;
+      // 3. Stage the custom background under a temporary name. It only becomes
+      // the live background once the import has been committed.
+      final rawBackground = stickerData['customBackgroundBytes'];
+      if (rawBackground is Uint8List) {
         final appDir = await getApplicationDocumentsDirectory();
-        final timestamp = DateTime.now().millisecondsSinceEpoch;
-        final bgFile = File('${appDir.path}/custom_bg_imported_$timestamp.png');
-        await bgFile.writeAsBytes(bgBytes);
-        customBgPath = bgFile.path;
+        stagedBackground = File(
+          '${appDir.path}/custom_bg_importing_'
+          '${DateTime.now().microsecondsSinceEpoch}.png',
+        );
+        await stagedBackground.writeAsBytes(rawBackground, flush: true);
       }
 
-      final config = ImportedStickerConfig(
-        layers: stickerData['layers'] as List<TextLayer>,
-        characterId: stickerData['characterId'] as String?,
-        imageId: stickerData['imageId'] as int?,
-        customBackgroundPath: customBgPath,
+      final payload = StickerConfigPayload(
+        character: (stickerData['characterId'] as String?) ?? 'emu',
+        selectedSticker: (stickerData['imageId'] as int?) ?? -1,
+        layers: [
+          for (final layer in rawLayers)
+            if (layer is TextLayer) layer.sanitized(),
+        ],
       );
+      if (payload.layers.isEmpty) {
+        throw const ConfigParseException('The sticker has no usable layers');
+      }
 
-      // 3. 应用配置到当前状态
-      await _applyImportedConfig(config);
+      if (!mounted) return;
+      await _applyImportedConfig(payload, stagedBackground?.path);
+      // Ownership of the staged file moved to the document.
+      stagedBackground = null;
 
       if (mounted) {
         ScaffoldMessenger.of(
@@ -166,6 +184,14 @@ extension _StickerPageConfigZip on _StickerPageState {
       }
     } catch (e) {
       if (kDebugMode) print('Import config zip failed: $e');
+      // Never leave a staged file behind when the import did not commit.
+      if (stagedBackground != null) {
+        try {
+          if (await stagedBackground.exists()) await stagedBackground.delete();
+        } catch (cleanupError) {
+          if (kDebugMode) print('Cleanup failed: $cleanupError');
+        }
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(S.of(context).importFailed(e.toString()))),
@@ -174,35 +200,30 @@ extension _StickerPageConfigZip on _StickerPageState {
     }
   }
 
-  /// 应用导入的配置
-  Future<void> _applyImportedConfig(ImportedStickerConfig config) async {
+  /// Applies a fully parsed config in one step.
+  Future<void> _applyImportedConfig(
+    StickerConfigPayload payload,
+    String? customBackgroundPath,
+  ) async {
     _update(() {
-      // 恢复图层
-      _layers = config.layers;
-      _currentLayerId = _layers.isNotEmpty ? _layers.first.id : null;
-      if (_currentLayerId != null) {
-        _contextController.text = _currentLayer.content;
-      }
+      _layers = payload.layers;
+      _currentLayerId = _layers.first.id;
+      _contextController.text = _currentLayer.content;
 
-      // 恢复底图
-      if (config.customBackgroundPath != null) {
-        // 自定义底图：使用已保存的路径
-        _customBgPath = config.customBackgroundPath;
-        _character = 'emu'; // 重置为默认
+      if (customBackgroundPath != null) {
+        // Imported image wins; a built-in character cannot also be active.
+        _customBgPath = customBackgroundPath;
+        _character = payload.character;
         _selectedSticker = -1;
-      } else if (config.characterId != null) {
-        // 内置底图：恢复角色和贴纸
-        _character = config.characterId!;
-        _selectedSticker = config.imageId ?? -1;
+      } else {
         _customBgPath = null;
-
-        // 更新选择器状态
-        _selectedCharacter = config.characterId;
-        _selectedGroup = _findGroupForCharacter(config.characterId!);
+        _character = payload.character;
+        _selectedSticker = payload.selectedSticker;
       }
+      _selectedCharacter = payload.character;
+      _selectedGroup = _findGroupForCharacter(payload.character);
     });
 
-    // 重新生成贴纸
     await _createSticker();
   }
 
@@ -257,19 +278,4 @@ extension _StickerPageConfigZip on _StickerPageState {
           ),
     );
   }
-}
-
-/// 导入的贴纸配置数据结构
-class ImportedStickerConfig {
-  final List<TextLayer> layers;
-  final String? characterId;
-  final int? imageId;
-  final String? customBackgroundPath; // 已保存到应用目录的路径
-
-  ImportedStickerConfig({
-    required this.layers,
-    this.characterId,
-    this.imageId,
-    this.customBackgroundPath,
-  });
 }

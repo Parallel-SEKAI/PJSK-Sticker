@@ -14,72 +14,40 @@ extension _StickerPageConfig on _StickerPageState {
     return _StickerPageState._apiBaseUrl.replace(queryParameters: params);
   }
 
+  /// Parses a shared config URI into a draft, without touching the document.
+  ///
+  /// Throws [ConfigParseException] when the payload is unusable, so the caller
+  /// can keep the current draft intact instead of applying half of it.
+  StickerConfigPayload _parseUriConfig(Uri uri) {
+    return parseStickerConfigUri(
+      uri,
+      fallbackCharacter: _character,
+      fallbackSelectedSticker: _selectedSticker,
+      fonts: PjskGenerator.fonts,
+    );
+  }
+
+  /// Applies a parsed config, or reports why it could not be applied.
   void _reloadFromUri(Uri uri) {
-    final Map<String, List<String>> queryParams = uri.queryParametersAll;
-    _update(() {
-      _character = queryParams['character']?.first ?? _character;
-      _selectedSticker =
-          int.tryParse(queryParams['character_index']?.first ?? '') ??
-          _selectedSticker;
-
-      final String? layersJson = queryParams['layers_json']?.first;
-      if (layersJson != null) {
-        try {
-          final List<dynamic> list = jsonDecode(layersJson);
-          _layers = list.map((item) => TextLayer.fromJson(item)).toList();
-          _currentLayerId = _layers.first.id;
-          _contextController.text = _currentLayer.content;
-        } catch (e) {
-          if (kDebugMode) print("Error reloading layers from URI: $e");
-        }
-      } else {
-        // 兼容旧版单一图层参数
-        String content = queryParams['text']?.first ?? "わんだほーい";
-        double fontSize =
-            double.tryParse(queryParams['font_size']?.first ?? '') ?? 42;
-        int edgeSize =
-            int.tryParse(queryParams['stroke_width']?.first ?? '') ?? 4;
-        double lean =
-            double.tryParse(queryParams['rotation_angle']?.first ?? '') ?? 15;
-        Offset pos = const Offset(20, 10);
-        if (queryParams['position']?.length == 2) {
-          pos = Offset(
-            double.tryParse(queryParams['position']![0]) ?? 20,
-            double.tryParse(queryParams['position']![1]) ?? 10,
-          );
-        }
-        int font = 0;
-        if (queryParams['font_path'] != null) {
-          final int fontIndex = PjskGenerator.fonts.indexOf(
-            queryParams['font_path']!.first,
-          );
-          if (fontIndex != -1) font = fontIndex;
-        }
-        bool useCustomColor = false;
-        Color customColor = const Color(0xFFDDAACC);
-        if (queryParams['text_color']?.length == 3) {
-          final r = int.tryParse(queryParams['text_color']![0]) ?? 221;
-          final g = int.tryParse(queryParams['text_color']![1]) ?? 170;
-          final b = int.tryParse(queryParams['text_color']![2]) ?? 204;
-          useCustomColor = true;
-          customColor = Color.fromARGB(255, r, g, b);
-        }
-
-        _layers = [
-          TextLayer(
-            content: content,
-            fontSize: fontSize,
-            edgeSize: edgeSize,
-            lean: lean,
-            pos: pos,
-            font: font,
-            useCustomColor: useCustomColor,
-            customColor: customColor,
-          ),
-        ];
-        _currentLayerId = _layers.first.id;
-        _contextController.text = _currentLayer.content;
+    final StickerConfigPayload payload;
+    try {
+      payload = _parseUriConfig(uri);
+    } on ConfigParseException catch (error) {
+      if (kDebugMode) print('Config URI rejected: ${error.message}');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(S.of(context).configFormatError)),
+        );
       }
+      return;
+    }
+
+    _update(() {
+      _character = payload.character;
+      _selectedSticker = payload.selectedSticker;
+      _layers = payload.layers;
+      _currentLayerId = _layers.first.id;
+      _contextController.text = _currentLayer.content;
     });
     _createSticker();
   }
