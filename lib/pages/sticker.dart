@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pjsk_sticker/editor/preference_save_exception.dart';
 import 'package:pjsk_sticker/editor/sticker_draft.dart';
 import 'package:pjsk_sticker/editor/sticker_render_scheduler.dart';
+import 'package:pjsk_sticker/editor/sticker_selection.dart';
 import 'package:pjsk_sticker/font_manager.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/settings.dart';
@@ -65,6 +66,7 @@ class _StickerPageState extends State<StickerPage> {
   String? _customBgPath;
 
   late final StickerRenderScheduler _renderScheduler;
+  final StickerSelectionResolver _selectionResolver = StickerSelectionResolver();
 
   List<TextLayer> _layers = [TextLayer(content: "わんだほーい")];
   String? _currentLayerId;

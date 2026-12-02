@@ -262,14 +262,19 @@ extension _StickerPageLogic on _StickerPageState {
     return Theme.of(context).colorScheme.primary;
   }
 
-  Future<void> _pickCustomBackground() async {
+  /// Lets the user pick a background image and copies it into app storage.
+  ///
+  /// Returns the stored path, or `null` when the user cancelled or the image was
+  /// rejected. Nothing is committed to the document here: the caller decides
+  /// whether to apply it, so cancelling the picker cannot change the draft.
+  Future<String?> _pickCustomBackground() async {
     final picker = ImagePicker();
     final picked = await picker.pickImage(
       source: ImageSource.gallery,
       maxWidth: 1024,
       maxHeight: 1024,
     );
-    if (picked == null) return;
+    if (picked == null) return null;
 
     final bytes = await picked.readAsBytes();
 
@@ -280,7 +285,7 @@ extension _StickerPageLogic on _StickerPageState {
           context,
         ).showSnackBar(SnackBar(content: Text(S.of(context).fileTooLarge)));
       }
-      return;
+      return null;
     }
 
     // 验证文件头 magic bytes，仅允许 PNG/JPEG/GIF/WebP
@@ -290,17 +295,33 @@ extension _StickerPageLogic on _StickerPageState {
           SnackBar(content: Text(S.of(context).invalidImageFormat)),
         );
       }
-      return;
+      return null;
     }
 
     // 复制到应用私有目录
     final appDir = await getApplicationDocumentsDirectory();
     final customBgFile = File('${appDir.path}/custom_background.png');
     await customBgFile.writeAsBytes(bytes);
+    return customBgFile.path;
+  }
 
-    _update(() {
-      _customBgPath = customBgFile.path;
-    });
+  /// Applies a background choice made in the picker.
+  void _applyBackgroundSelection(StickerSelection selection) {
+    switch (selection) {
+      case CustomBackgroundSelection(:final path):
+        _update(() => _customBgPath = path);
+      case StickerAssetSelection(:final asset):
+      case RandomStickerSelection(:final asset):
+        // Picking a built-in sticker must clear the custom background, otherwise
+        // the stale custom image keeps winning over the new choice.
+        _update(() {
+          _customBgPath = null;
+          _character = asset.character.id;
+          _selectedCharacter = asset.character.displayName;
+          _selectedGroup = _findGroupForCharacter(asset.character.displayName);
+          _selectedSticker = asset.number;
+        });
+    }
     _createSticker();
   }
 
@@ -359,5 +380,13 @@ extension _StickerPageLogic on _StickerPageState {
       _customBgPath = null;
     });
     _createSticker();
+  }
+
+  /// Finds the group that contains a character, by display name or id.
+  String? _findGroupForCharacter(String character) {
+    for (final entry in PjskGenerator.groupMembers.entries) {
+      if (entry.value.contains(character)) return entry.key;
+    }
+    return null;
   }
 }
