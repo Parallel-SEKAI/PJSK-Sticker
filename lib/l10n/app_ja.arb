@@ -153,5 +153,7 @@
   "continueButton": "続ける",
   "multipleFilesSelected": "フォントファイルは1つだけ選択してください",
   "savePreferencesFailed": "作業内容を保存できませんでした。もう一度お試しください。",
-  "exportUnavailable": "このプラットフォームでは画像を保存できません"
+  "exportUnavailable": "このプラットフォームでは画像を保存できません",
+  "undo": "元に戻す",
+  "redo": "やり直す"
 }

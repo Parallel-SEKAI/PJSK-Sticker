@@ -173,5 +173,7 @@
   "continueButton": "繼續",
   "multipleFilesSelected": "請一次只選擇一個字型檔案",
   "savePreferencesFailed": "無法儲存草稿，請重試",
-  "exportUnavailable": "無法在此平台儲存圖片"
+  "exportUnavailable": "無法在此平台儲存圖片",
+  "undo": "復原",
+  "redo": "重做"
 }

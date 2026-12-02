@@ -153,5 +153,7 @@
   "continueButton": "Continue",
   "multipleFilesSelected": "Please select only one font file at a time",
   "savePreferencesFailed": "Could not save your work. Please try again.",
-  "exportUnavailable": "Saving is not available on this platform"
+  "exportUnavailable": "Saving is not available on this platform",
+  "undo": "Undo",
+  "redo": "Redo"
 }

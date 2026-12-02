@@ -127,7 +127,7 @@ extension _StickerPageSections on _StickerPageState {
                             _update(() {
                               currentLayer.content = "";
                             });
-                            _debouncedCreateSticker();
+                            _debouncedCreateSticker(coalesceKey: 'layer.content');
                           },
                 ),
                 border: const OutlineInputBorder(),
@@ -137,7 +137,7 @@ extension _StickerPageSections on _StickerPageState {
                 _update(() {
                   currentLayer.content = v;
                 });
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.content');
               },
             ),
           ],
@@ -218,7 +218,7 @@ extension _StickerPageSections on _StickerPageState {
                       ? null
                       : (v) {
                         _update(() => layer.font = v!);
-                        _debouncedCreateSticker();
+                        _debouncedCreateSticker(coalesceKey: 'layer.font');
                       },
             ),
             const SizedBox(height: 8),
@@ -230,7 +230,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.fontSize = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.fontSize');
               },
             ),
             _buildSliderTile(
@@ -243,7 +243,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.opacity = v / 100);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.opacity');
               },
             ),
           ],
@@ -342,7 +342,7 @@ extension _StickerPageSections on _StickerPageState {
                           enabled: !layer.locked,
                           onChanged: (v) {
                             _update(() => layer.pos = Offset(v, layer.pos.dy));
-                            _debouncedCreateSticker();
+                            _debouncedCreateSticker(coalesceKey: 'layer.posX');
                           },
                         ),
                       ),
@@ -357,7 +357,7 @@ extension _StickerPageSections on _StickerPageState {
                           enabled: !layer.locked,
                           onChanged: (v) {
                             _update(() => layer.pos = Offset(layer.pos.dx, v));
-                            _debouncedCreateSticker();
+                            _debouncedCreateSticker(coalesceKey: 'layer.posY');
                           },
                         ),
                       ),
@@ -375,7 +375,7 @@ extension _StickerPageSections on _StickerPageState {
                         enabled: !layer.locked,
                         onChanged: (v) {
                           _update(() => layer.pos = Offset(v, layer.pos.dy));
-                          _debouncedCreateSticker();
+                          _debouncedCreateSticker(coalesceKey: 'layer.posX');
                         },
                       ),
                       const SizedBox(height: 4),
@@ -388,7 +388,7 @@ extension _StickerPageSections on _StickerPageState {
                         enabled: !layer.locked,
                         onChanged: (v) {
                           _update(() => layer.pos = Offset(layer.pos.dx, v));
-                          _debouncedCreateSticker();
+                          _debouncedCreateSticker(coalesceKey: 'layer.posY');
                         },
                       ),
                     ],
@@ -408,7 +408,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.lean = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.lean');
               },
             ),
             const Divider(height: 24),
@@ -442,7 +442,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.bendCurvature = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.bendCurvature');
               },
             ),
             const SizedBox(height: 4),
@@ -456,7 +456,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.bendSpacing = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.bendSpacing');
               },
             ),
             const Divider(height: 24),

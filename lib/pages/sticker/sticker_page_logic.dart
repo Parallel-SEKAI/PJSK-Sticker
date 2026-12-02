@@ -61,7 +61,9 @@ extension _StickerPageLogic on _StickerPageState {
       _contextController.text = _currentLayer.content;
       _customBgPath = customBgPath;
     });
-    _createSticker();
+    // The restored document is the baseline: it is not itself undoable.
+    _history.reset(_captureDraft());
+    await _createSticker();
   }
 
   /// Captures the current editor state as an immutable snapshot.
@@ -159,6 +161,46 @@ extension _StickerPageLogic on _StickerPageState {
     );
   }
 
+  /// Records a committed document change so it can be undone.
+  ///
+  /// [coalesceKey] groups continuous edits (a slider drag) into one step;
+  /// discrete actions pass `null`.
+  void _recordHistory(StickerDraft draft, {String? coalesceKey}) {
+    _history.record(draft, coalesceKey: coalesceKey);
+  }
+
+  /// Restores the editor from a history snapshot.
+  void _applyHistorySnapshot(StickerDraft snapshot) {
+    _update(() {
+      _character = snapshot.character;
+      _selectedGroup = snapshot.selectedGroup;
+      _selectedCharacter = snapshot.selectedCharacter;
+      _selectedSticker = snapshot.selectedSticker;
+      _customBgPath = snapshot.customBackgroundPath;
+      _layers = snapshot.layers.map((layer) => layer.copyWith()).toList();
+      _currentLayerId =
+          snapshot.currentLayerId ??
+          (_layers.isEmpty ? null : _layers.first.id);
+      if (_layers.isNotEmpty) {
+        _contextController.text = _currentLayer.content;
+      }
+    });
+    _saveInBackground(_captureDraft());
+    _renderScheduler.renderNow(_captureDraft());
+  }
+
+  void _undo() {
+    final snapshot = _history.undo();
+    if (snapshot == null) return;
+    _applyHistorySnapshot(snapshot);
+  }
+
+  void _redo() {
+    final snapshot = _history.redo();
+    if (snapshot == null) return;
+    _applyHistorySnapshot(snapshot);
+  }
+
   void _showSaveFailure() {
     if (!mounted) return;
     ScaffoldMessenger.of(
@@ -170,8 +212,9 @@ extension _StickerPageLogic on _StickerPageState {
   ///
   /// The draft is captured synchronously, so edits that happen while the render
   /// is queued still invalidate it through the scheduler's generation counter.
-  void _debouncedCreateSticker() {
+  void _debouncedCreateSticker({String? coalesceKey}) {
     final draft = _captureDraft();
+    _recordHistory(draft, coalesceKey: coalesceKey);
     _saveInBackground(draft);
     _renderScheduler.markDirty(draft);
   }
@@ -179,6 +222,7 @@ extension _StickerPageLogic on _StickerPageState {
   /// Render and persist right away, for discrete document actions.
   Future<void> _createSticker() async {
     final draft = _captureDraft();
+    _recordHistory(draft);
     try {
       await _savePreferences(draft);
     } catch (error) {
