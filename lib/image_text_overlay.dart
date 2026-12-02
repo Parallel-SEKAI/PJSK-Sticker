@@ -40,37 +40,71 @@ class ImageTextOverlay {
   static Future<Uint8List> generateStickerFromBytes({
     required Uint8List imageBytes,
     required List<TextOverlayLayer> layers,
+    bool disposeImage = true,
   }) async {
     final bgImage = await _decodeImageFromBytes(imageBytes);
+    return _render(bgImage, layers, disposeImage: disposeImage);
+  }
 
-    // 预加载所有唯一的字体
-    final Map<String, Uint8List> uniqueFonts = {};
-    for (var layer in layers) {
-      if (layer.fontBytes.isNotEmpty) {
-        uniqueFonts[layer.fontFamilyName] = layer.fontBytes;
+  /// Renders onto an already decoded background.
+  ///
+  /// Callers that have already decoded the image (for example to validate a
+  /// user-supplied one) pass it here instead of encoding and decoding again.
+  /// Ownership transfers to this method when [disposeImage] is true.
+  static Future<Uint8List> generateStickerFromImage({
+    required ui.Image background,
+    required List<TextOverlayLayer> layers,
+    bool disposeImage = true,
+  }) {
+    return _render(background, layers, disposeImage: disposeImage);
+  }
+
+  static Future<Uint8List> _render(
+    ui.Image bgImage,
+    List<TextOverlayLayer> layers, {
+    required bool disposeImage,
+  }) async {
+    // Everything created below owns native memory; release it on both the
+    // success and the failure path, otherwise repeated renders leak.
+    ui.Image? composited;
+    try {
+      // 预加载所有唯一的字体
+      final Map<String, Uint8List> uniqueFonts = {};
+      for (var layer in layers) {
+        if (layer.fontBytes.isNotEmpty) {
+          uniqueFonts[layer.fontFamilyName] = layer.fontBytes;
+        }
       }
-    }
 
-    for (var entry in uniqueFonts.entries) {
-      await _loadFontFromBytes(entry.value, entry.key);
-    }
+      for (var entry in uniqueFonts.entries) {
+        await _loadFontFromBytes(entry.value, entry.key);
+      }
 
-    List<TextPainter> textPainters = [];
-    for (var layer in layers) {
-      final textPainter = await _createTextPainter(
-        content: layer.content,
-        fontSize: layer.fontSize,
-        edgeSize: layer.edgeSize,
-        fontFamilyName: layer.fontFamilyName,
-        color: layer.color,
-        letterSpacing: layer.bendSpacing,
+      final textPainters = <TextPainter>[];
+      for (var layer in layers) {
+        final textPainter = await _createTextPainter(
+          content: layer.content,
+          fontSize: layer.fontSize,
+          edgeSize: layer.edgeSize,
+          fontFamilyName: layer.fontFamilyName,
+          color: layer.color,
+          letterSpacing: layer.bendSpacing,
+        );
+        textPainters.add(textPainter);
+      }
+
+      composited = await _compositeImages(bgImage, textPainters, layers);
+      final byteData = await composited.toByteData(
+        format: ui.ImageByteFormat.png,
       );
-      textPainters.add(textPainter);
+      if (byteData == null) {
+        throw StateError('Could not encode the composited image as PNG');
+      }
+      return byteData.buffer.asUint8List();
+    } finally {
+      composited?.dispose();
+      if (disposeImage) bgImage.dispose();
     }
-
-    final image = await _compositeImages(bgImage, textPainters, layers);
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    return byteData!.buffer.asUint8List();
   }
 
   static Future<ui.Image> _decodeImageFromBytes(Uint8List imageData) async {
@@ -240,7 +274,12 @@ class ImageTextOverlay {
     }
 
     final picture = recorder.endRecording();
-    return await picture.toImage(bgImage.width, bgImage.height);
+    try {
+      return await picture.toImage(bgImage.width, bgImage.height);
+    } finally {
+      // The picture holds a recorded display list of its own.
+      picture.dispose();
+    }
   }
 
   /// 绘制曲率模式文字

@@ -6,6 +6,7 @@ import "package:flutter/services.dart";
 import "package:pjsk_sticker/font_manager.dart";
 import "package:pjsk_sticker/image_text_overlay.dart";
 import "package:pjsk_sticker/sticker_catalog.dart";
+import "package:pjsk_sticker/sticker_image_cache.dart";
 
 class TextLayer {
   final String id;
@@ -229,7 +230,39 @@ class TextLayer {
 }
 
 class PjskGenerator {
-  static final Map<String, Uint8List> _imageCache = {};
+  /// Bundled sticker bytes, bounded and de-duplicating concurrent loads.
+  ///
+  /// Loads fall back the same way the generator always has: a missing sticker
+  /// number resolves to that character's first sticker, and any failure after
+  /// that resolves to Miku's first sticker.
+  static final StickerImageCache _imageCache = StickerImageCache(
+    load: (key) => _loadBundledSticker(key),
+  );
+
+  static Future<Uint8List> _loadBundledSticker(String assetPath) async {
+    try {
+      final data = await rootBundle.load(assetPath);
+      return data.buffer.asUint8List();
+    } catch (error) {
+      if (kDebugMode) print("Error loading image $assetPath: $error");
+      // assets/characters/<id>/<id><n>.png -> assets/characters/<id>/<id>1.png
+      final segments = assetPath.split('/');
+      if (segments.length >= 2) {
+        final character = segments[segments.length - 2];
+        try {
+          final data = await rootBundle.load(
+            "assets/characters/$character/${character}1.png",
+          );
+          return data.buffer.asUint8List();
+        } catch (_) {
+          // Fall through to the ultimate fallback below.
+        }
+      }
+      final data = await rootBundle.load(StickerCatalog.defaultSticker.assetPath);
+      return data.buffer.asUint8List();
+    }
+  }
+
   static final Map<String, Uint8List> _fontCache = {};
 
   static final List<String> groups = StickerCatalog.groups;
@@ -281,14 +314,19 @@ class PjskGenerator {
   }) async {
     // 确定背景图片
     Uint8List bgImageBytes;
+    // A validated custom image is decoded once and handed to the renderer, so
+    // the bytes are never decoded twice for a single export.
+    ui.Image? decodedCustomImage;
     String characterName = "";
     if (customImageBytes != null) {
-      // 验证自定义图片是否可解码
       try {
         final codec = await ui.instantiateImageCodec(customImageBytes);
-        final frame = await codec.getNextFrame();
-        frame.image.dispose();
-        codec.dispose();
+        try {
+          final frame = await codec.getNextFrame();
+          decodedCustomImage = frame.image;
+        } finally {
+          codec.dispose();
+        }
         bgImageBytes = customImageBytes;
       } catch (e) {
         if (kDebugMode) {
@@ -321,33 +359,9 @@ class PjskGenerator {
       final String charPath =
           "assets/characters/$characterName/$characterName$charNum.png";
 
-      if (!_imageCache.containsKey(charPath)) {
-        // 内存管理：缓存超过 30 张图片时移除最旧的一张 (FIFO)
-        if (_imageCache.length >= 30) {
-          _imageCache.remove(_imageCache.keys.first);
-        }
-
-        try {
-          final bgImageData = await rootBundle.load(charPath);
-          _imageCache[charPath] = bgImageData.buffer.asUint8List();
-        } catch (e) {
-          if (kDebugMode) print("Error loading image $charPath: $e");
-          // 如果特定编号失败，回退到 1.png
-          try {
-            final fallbackPath =
-                "assets/characters/$characterName/${characterName}1.png";
-            final bgImageData = await rootBundle.load(fallbackPath);
-            _imageCache[charPath] = bgImageData.buffer.asUint8List();
-          } catch (e2) {
-            // 极致回退
-            final bgImageData = await rootBundle.load(
-              "assets/characters/miku/miku1.png",
-            );
-            _imageCache[charPath] = bgImageData.buffer.asUint8List();
-          }
-        }
-      }
-      bgImageBytes = _imageCache[charPath]!;
+      // The cache bounds itself and de-duplicates concurrent loads, so a burst
+      // of renders cannot over-fill it or decode the same asset twice.
+      bgImageBytes = await _imageCache.getBytes(charPath);
     }
 
     // 4. 预加载所有需要的字体（带缓存）
@@ -401,6 +415,13 @@ class PjskGenerator {
         }).toList();
 
     // 6. 调用核心函数进行图片合成
+    if (decodedCustomImage != null) {
+      // Ownership of the decoded image transfers to the renderer.
+      return ImageTextOverlay.generateStickerFromImage(
+        background: decodedCustomImage,
+        layers: renderLayers,
+      );
+    }
     return ImageTextOverlay.generateStickerFromBytes(
       imageBytes: bgImageBytes,
       layers: renderLayers,
