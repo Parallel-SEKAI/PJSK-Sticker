@@ -62,33 +62,137 @@ class TextLayer {
     // 读取曲率：优先读取新字段 bc/bendCurvature
     double curvature;
     if (json.containsKey('bc') || json.containsKey('bendCurvature')) {
-      curvature = (json['bc'] ?? json['bendCurvature'] ?? 0.0).toDouble();
+      curvature = _readDouble(json, 'bc', 'bendCurvature', fallback: 0.0);
     } else if (json.containsKey('br') || json.containsKey('bendRadius')) {
       // 兼容旧半径字段：radius == 0 => 0，否则 1.0 / radius
-      final radius = (json['br'] ?? json['bendRadius'] ?? 0.0).toDouble();
+      final radius = _readDouble(json, 'br', 'bendRadius', fallback: 0.0);
       curvature = (radius == 0.0) ? 0.0 : (1.0 / radius);
     } else {
       curvature = 0.0;
     }
 
     return TextLayer(
-      id: json['i'] ?? json['id'],
-      content: json['c'] ?? json['content'] ?? "",
+      id: _readString(json, 'i', 'id'),
+      content: _readString(json, 'c', 'content', fallback: '') ?? '',
       pos: Offset(
-        (json['x'] ?? json['pos_x'] ?? 20).toDouble(),
-        (json['y'] ?? json['pos_y'] ?? 10).toDouble(),
+        _readDouble(json, 'x', 'pos_x', fallback: 20),
+        _readDouble(json, 'y', 'pos_y', fallback: 10),
       ),
-      lean: (json['r'] ?? json['lean'] ?? 15).toDouble(),
-      fontSize: (json['s'] ?? json['fontSize'] ?? 50).toDouble(),
-      edgeSize: json['e'] ?? json['edgeSize'] ?? 4,
-      font: json['f'] ?? json['font'] ?? 1,
-      useCustomColor: json['u'] ?? json['useCustomColor'] ?? false,
-      customColor: Color(json['clr'] ?? json['customColor'] ?? 0xFFDDAACC),
-      opacity: (json['o'] ?? json['to'] ?? 1.0).toDouble(),
-      visible: json['v'] ?? json['visible'] ?? true,
-      locked: json['l'] ?? json['locked'] ?? false,
+      lean: _readDouble(json, 'r', 'lean', fallback: 15),
+      fontSize: _readDouble(json, 's', 'fontSize', fallback: 50),
+      edgeSize: _readInt(json, 'e', 'edgeSize', fallback: 4),
+      font: _readInt(json, 'f', 'font', fallback: 1),
+      useCustomColor: _readBool(
+        json,
+        'u',
+        'useCustomColor',
+        fallback: false,
+      ),
+      customColor: Color(
+        _readInt(json, 'clr', 'customColor', fallback: 0xFFDDAACC),
+      ),
+      opacity: _readDouble(json, 'o', 'to', fallback: 1.0),
+      visible: _readBool(json, 'v', 'visible', fallback: true),
+      locked: _readBool(json, 'l', 'locked', fallback: false),
       bendCurvature: curvature,
-      bendSpacing: (json['bs'] ?? json['bendSpacing'] ?? 0.0).toDouble(),
+      bendSpacing: _readDouble(json, 'bs', 'bendSpacing', fallback: 0.0),
+    ).sanitized();
+  }
+
+  /// Returns a copy with values clamped to the ranges the renderer supports.
+  ///
+  /// Configs can come from older builds, other devices or hand-edited archives,
+  /// so a layer may carry values that would otherwise produce invisible text or
+  /// crash the layout maths.
+  TextLayer sanitized() {
+    TextLayer layer = this;
+    if (!layer.pos.dx.isFinite || !layer.pos.dy.isFinite) {
+      layer = layer.copyWith(pos: const Offset(20, 10));
+    }
+    if (!layer.lean.isFinite) layer = layer.copyWith(lean: 15);
+    if (!layer.fontSize.isFinite) {
+      layer = layer.copyWith(fontSize: 50);
+    } else if (layer.fontSize < 0) {
+      layer = layer.copyWith(fontSize: 0);
+    }
+    if (!layer.opacity.isFinite) {
+      layer = layer.copyWith(opacity: 1.0);
+    } else if (layer.opacity < 0 || layer.opacity > 1) {
+      layer = layer.copyWith(opacity: layer.opacity.clamp(0.0, 1.0));
+    }
+    if (layer.edgeSize < 0) layer = layer.copyWith(edgeSize: 0);
+    if (layer.font < 0) layer = layer.copyWith(font: 0);
+    if (!layer.bendCurvature.isFinite) {
+      layer = layer.copyWith(bendCurvature: 0.0);
+    }
+    if (!layer.bendSpacing.isFinite) {
+      layer = layer.copyWith(bendSpacing: 0.0);
+    }
+    return layer;
+  }
+
+  static String? _readString(
+    Map<String, dynamic> json,
+    String shortKey,
+    String longKey, {
+    String? fallback,
+  }) {
+    final value = json[shortKey] ?? json[longKey] ?? fallback;
+    if (value == null) return null;
+    if (value is! String) {
+      throw FormatException(
+        'layer field "$shortKey" must be a string, got ${value.runtimeType}',
+      );
+    }
+    return value;
+  }
+
+  static double _readDouble(
+    Map<String, dynamic> json,
+    String shortKey,
+    String longKey, {
+    required double fallback,
+  }) {
+    final value = json[shortKey] ?? json[longKey];
+    if (value == null) return fallback;
+    if (value is num) {
+      final double result = value.toDouble();
+      // Non-finite values would poison the layout maths; treat them as absent.
+      return result.isFinite ? result : fallback;
+    }
+    throw FormatException(
+      'layer field "$shortKey" must be a number, got ${value.runtimeType}',
+    );
+  }
+
+  static int _readInt(
+    Map<String, dynamic> json,
+    String shortKey,
+    String longKey, {
+    required int fallback,
+  }) {
+    final value = json[shortKey] ?? json[longKey];
+    if (value == null) return fallback;
+    if (value is int) return value;
+    if (value is num && value.isFinite && value == value.truncateToDouble()) {
+      return value.toInt();
+    }
+    throw FormatException(
+      'layer field "$shortKey" must be an integer, got ${value.runtimeType}',
+    );
+  }
+
+  static bool _readBool(
+    Map<String, dynamic> json,
+    String shortKey,
+    String longKey, {
+    required bool fallback,
+  }) {
+    final value = json[shortKey] ?? json[longKey];
+    if (value == null) return fallback;
+    if (value is bool) return value;
+    throw FormatException(
+      'layer field "$shortKey" must be a bool, got ${value.runtimeType}',
     );
   }
 
