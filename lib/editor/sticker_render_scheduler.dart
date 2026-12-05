@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:pjsk_sticker/editor/sticker_draft.dart';
@@ -29,9 +28,11 @@ class StickerRenderScheduler {
     Duration debounce = const Duration(milliseconds: 300),
     Duration exportTimeout = const Duration(seconds: 15),
     this.onCommitted,
-  }) : _render = render,
-       _debounce = debounce,
-       _exportTimeout = exportTimeout;
+    // A private field cannot be a named parameter, so it is assigned here.
+  }) : _render = render, // ignore: prefer_initializing_formals
+       _debounce = debounce, // ignore: prefer_initializing_formals
+       _exportTimeout = exportTimeout; // ignore: prefer_initializing_formals
+
 
   final StickerRenderer _render;
   final Duration _debounce;

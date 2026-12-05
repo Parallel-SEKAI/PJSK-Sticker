@@ -49,12 +49,13 @@ class UpdateChecker {
     Future<SharedPreferences> Function()? prefsProvider,
     String Function()? currentVersionProvider,
     Duration requestTimeout = const Duration(seconds: 10),
-  }) : _client = client,
+    // Private fields cannot be named parameters, so they are assigned here.
+  }) : _client = client, // ignore: prefer_initializing_formals
        _clientFactory = clientFactory ?? http.Client.new,
        _prefsProvider = prefsProvider ?? SharedPreferences.getInstance,
        _currentVersionProvider =
            currentVersionProvider ?? (() => BuildInfo.appVersion),
-       _requestTimeout = requestTimeout;
+       _requestTimeout = requestTimeout; // ignore: prefer_initializing_formals
 
   static final Uri _releasesUri = Uri.parse(
     'https://api.github.com/repos/Parallel-SEKAI/PJSK-Sticker'

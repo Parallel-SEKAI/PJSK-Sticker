@@ -1,5 +1,4 @@
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -51,8 +50,9 @@ class StickerImageSaveService {
   const StickerImageSaveService({
     @visibleForTesting MethodChannel? channel,
     @visibleForTesting bool? forceAndroid,
+    // A private field cannot be a named parameter, so it is assigned here.
   }) : _channelOverride = channel,
-       _forceAndroid = forceAndroid;
+       _forceAndroid = forceAndroid; // ignore: prefer_initializing_formals
 
   static const MethodChannel _defaultChannel = MethodChannel(
     'org.parallel_sekai.pjsk_sticker/media_store',

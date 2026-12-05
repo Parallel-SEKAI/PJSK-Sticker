@@ -234,6 +234,9 @@ extension _StickerPageLogic on _StickerPageState {
 
   Future<void> _handleImageTap() async {
     final draft = _captureDraft();
+    // Read localized text before any await: the page may be disposed mid-save,
+    // and using BuildContext afterwards would be unsafe.
+    final shareText = S.of(context).appTitle;
 
     // Editing is debounced, so the visible preview can lag behind the draft.
     // Export must always save what the user is currently looking at, which means
@@ -252,7 +255,7 @@ extension _StickerPageLogic on _StickerPageState {
       final result = await const StickerImageSaveService().savePng(
         pngBytes: bytes,
         fileName: fileName,
-        shareText: S.of(context).appTitle,
+        shareText: shareText,
       );
       if (!mounted) return;
       switch (result.status) {

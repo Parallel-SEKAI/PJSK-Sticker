@@ -1,6 +1,5 @@
 import 'dart:typed_data';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pjsk_sticker/editor/sticker_draft.dart';
 import 'package:pjsk_sticker/editor/sticker_render_scheduler.dart';
