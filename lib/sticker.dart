@@ -16,6 +16,13 @@ class TextLayer {
   double fontSize;
   int edgeSize;
   int font;
+
+  /// The font this layer was created with, by name.
+  ///
+  /// [font] is a position in the currently installed font list and shifts as
+  /// fonts are added or removed; the name survives those changes and travels
+  /// across devices. New layers get it set when the user picks a font.
+  String? fontName;
   bool useCustomColor;
   Color customColor;
   double opacity;
@@ -32,6 +39,7 @@ class TextLayer {
     this.fontSize = 50,
     this.edgeSize = 4,
     this.font = 1,
+    this.fontName,
     this.useCustomColor = false,
     this.customColor = const Color(0xFFDDAACC),
     this.opacity = 1.0,
@@ -50,6 +58,9 @@ class TextLayer {
     's': fontSize,
     'e': edgeSize,
     'f': font,
+    // The stable reference: list positions shift when fonts are added or
+    // removed, or on another device with a different install order.
+    if (fontName != null) 'fn': fontName,
     'u': useCustomColor,
     'clr': customColor.toARGB32(),
     'o': opacity,
@@ -97,7 +108,29 @@ class TextLayer {
       locked: _readBool(json, 'l', 'locked', fallback: false),
       bendCurvature: curvature,
       bendSpacing: _readDouble(json, 'bs', 'bendSpacing', fallback: 0.0),
+      fontName: _readString(json, 'fn', 'fontName'),
     ).sanitized();
+  }
+
+  /// Resolves which entry of [availableFonts] this layer should use.
+  ///
+  /// The stored name wins when the font is installed, so deleting other fonts
+  /// or opening the config on another device keeps the right typeface. The
+  /// legacy index is only a fallback, and a completely unknown font falls back
+  /// to the system default rather than silently switching typefaces.
+  int resolveFontIndex(List<String> availableFonts) {
+    if (availableFonts.isEmpty) return 0;
+    final name = fontName;
+    if (name != null) {
+      final byName = availableFonts.indexOf(name);
+      if (byName != -1) return byName;
+    }
+    if (fontName != null) {
+      // Named but missing: the font was uninstalled. Do not let a stale index
+      // pick an arbitrary typeface — use the system default.
+      return 0;
+    }
+    return font.clamp(0, availableFonts.length - 1);
   }
 
   /// Returns a copy with values clamped to the ranges the renderer supports.
@@ -204,6 +237,7 @@ class TextLayer {
     double? fontSize,
     int? edgeSize,
     int? font,
+    String? fontName,
     bool? useCustomColor,
     Color? customColor,
     double? opacity,
@@ -219,6 +253,7 @@ class TextLayer {
     fontSize: fontSize ?? this.fontSize,
     edgeSize: edgeSize ?? this.edgeSize,
     font: font ?? this.font,
+    fontName: fontName ?? this.fontName,
     useCustomColor: useCustomColor ?? this.useCustomColor,
     customColor: customColor ?? this.customColor,
     opacity: opacity ?? this.opacity,
@@ -368,17 +403,17 @@ class PjskGenerator {
     final availableFonts = fonts;
     for (var layer in layers) {
       if (availableFonts.isEmpty) break;
-      final int fontIndex = layer.font.clamp(0, availableFonts.length - 1);
-      final String fontName = availableFonts[fontIndex];
-      if (fontName == FontManager.systemFontName) continue;
-      if (!_fontCache.containsKey(fontName)) {
+      final int fontIndex = layer.resolveFontIndex(availableFonts);
+      final String resolvedName = availableFonts[fontIndex];
+      if (resolvedName == FontManager.systemFontName) continue;
+      if (!_fontCache.containsKey(resolvedName)) {
         try {
-          final bytes = await FontManager.instance.loadFontBytes(fontName);
+          final bytes = await FontManager.instance.loadFontBytes(resolvedName);
           if (bytes != null && bytes.isNotEmpty) {
-            _fontCache[fontName] = bytes;
+            _fontCache[resolvedName] = bytes;
           }
         } catch (e) {
-          if (kDebugMode) print("Error loading font $fontName: $e");
+          if (kDebugMode) print("Error loading font $resolvedName: $e");
         }
       }
     }
@@ -386,19 +421,19 @@ class PjskGenerator {
     // 5. 准备渲染层（过滤不可见的图层）
     List<TextOverlayLayer> renderLayers =
         layers.where((l) => l.visible).map((l) {
-          String fontName = '';
+          String resolvedFontName = '';
           Uint8List fontBytes = Uint8List(0);
           if (availableFonts.isNotEmpty) {
-            final int fontIndex = l.font.clamp(0, availableFonts.length - 1);
+            final int fontIndex = l.resolveFontIndex(availableFonts);
             final selected = availableFonts[fontIndex];
             if (selected != FontManager.systemFontName) {
-              fontName = selected;
-              fontBytes = _fontCache[fontName] ?? Uint8List(0);
+              resolvedFontName = selected;
+              fontBytes = _fontCache[resolvedFontName] ?? Uint8List(0);
             }
           }
           return TextOverlayLayer(
             content: l.content,
-            fontFamilyName: fontName,
+            fontFamilyName: resolvedFontName,
             fontBytes: fontBytes,
             pos: l.pos,
             lean: l.lean,

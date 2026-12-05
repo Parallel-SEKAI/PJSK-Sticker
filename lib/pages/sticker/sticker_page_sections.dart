@@ -195,10 +195,7 @@ extension _StickerPageSections on _StickerPageState {
                 labelText: S.of(context).font,
                 border: const OutlineInputBorder(),
               ),
-              initialValue:
-                  PjskGenerator.fonts.isEmpty
-                      ? 0
-                      : layer.font.clamp(0, PjskGenerator.fonts.length - 1),
+              initialValue: layer.resolveFontIndex(PjskGenerator.fonts),
               items:
                   PjskGenerator.fonts.isEmpty
                       ? [
@@ -223,7 +220,15 @@ extension _StickerPageSections on _StickerPageState {
                   layer.locked
                       ? null
                       : (v) {
-                        _update(() => layer.font = v!);
+                        _update(() {
+                          layer.font = v!;
+                          // Store the name too: the index alone cannot survive
+                          // fonts being added, removed or a different device.
+                          final count = PjskGenerator.fonts.length;
+                          if (count > 0) {
+                            layer.fontName = PjskGenerator.fonts[v.clamp(0, count - 1)];
+                          }
+                        });
                         _debouncedCreateSticker(coalesceKey: 'layer.font');
                       },
             ),
@@ -760,14 +765,13 @@ extension _StickerPageSections on _StickerPageState {
     final text = layer.content;
     final displayText =
         text.isEmpty ? S.of(context).layerDefault(index + 1) : text;
+    final fonts = PjskGenerator.fonts;
     final fontName =
-        PjskGenerator.fonts.isEmpty
+        fonts.isEmpty
             ? S.of(context).systemDefault
-            : (layer.font >= 0 && layer.font < PjskGenerator.fonts.length
-                ? (PjskGenerator.fonts[layer.font] == FontManager.systemFontName
-                    ? S.of(context).systemDefault
-                    : PjskGenerator.fonts[layer.font])
-                : S.of(context).systemDefault);
+            : (fonts[layer.resolveFontIndex(fonts)] == FontManager.systemFontName
+                ? S.of(context).systemDefault
+                : fonts[layer.resolveFontIndex(fonts)]);
     final opacityPercent = (layer.opacity * 100).round();
 
     return Padding(

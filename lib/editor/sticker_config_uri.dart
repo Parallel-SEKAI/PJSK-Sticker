@@ -67,9 +67,14 @@ StickerConfigPayload parseStickerConfigUri(
     );
   }
   var font = 0;
+  String? fontName;
   if (queryParams['font_path'] != null) {
-    final fontIndex = fonts.indexOf(queryParams['font_path']!.first);
+    final requested = queryParams['font_path']!.first;
+    final fontIndex = fonts.indexOf(requested);
     if (fontIndex != -1) font = fontIndex;
+    // Keep the requested name even when it is not installed here: renderers
+    // resolve it per device, falling back to the system font when missing.
+    fontName = requested;
   }
   var useCustomColor = false;
   var customColor = const Color(0xFFDDAACC);
@@ -92,6 +97,7 @@ StickerConfigPayload parseStickerConfigUri(
         lean: lean,
         pos: pos,
         font: font,
+        fontName: fontName,
         useCustomColor: useCustomColor,
         customColor: customColor,
       ).sanitized(),

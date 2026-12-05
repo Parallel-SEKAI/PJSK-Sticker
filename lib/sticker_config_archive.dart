@@ -365,6 +365,8 @@ class StickerConfigArchive {
       'fontSize': layer.fontSize,
       'strokeWidth': layer.edgeSize,
       'fontIndex': layer.font,
+      // The stable reference; index alone shifts with the font list.
+      if (layer.fontName != null) 'fontName': layer.fontName,
       'color':
           layer.useCustomColor
               ? {'custom': true, 'value': _colorToHex(layer.customColor)}
@@ -410,6 +412,7 @@ class StickerConfigArchive {
       fontSize: _requireNum(json, 'fontSize', label),
       edgeSize: _requireInt(json, 'strokeWidth', label),
       font: _requireInt(json, 'fontIndex', label),
+      fontName: _optionalString(json, 'fontName', label),
       useCustomColor: useCustomColor,
       customColor: customColor,
       opacity: _requireNum(json, 'opacity', label),
