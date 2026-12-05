@@ -1,6 +1,6 @@
-// 补充必要的Java类导入
 import java.util.Properties
 import java.io.FileInputStream
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("com.android.application")
@@ -13,26 +13,28 @@ plugins {
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
-        load(FileInputStream(keystorePropertiesFile)) // 现在能正确识别Properties和FileInputStream
+        load(FileInputStream(keystorePropertiesFile))
     }
 }
 
+// AGP 9 exposes the application extension as ApplicationExtension; the old
+// BaseAppModuleExtension accessor is a hard error under android.newDsl.
 android {
     namespace = "org.parallel_sekai.pjsk_sticker"
-    compileSdk = flutter.compileSdkVersion
-    ndkVersion = "27.0.12077973"
+    // flutter_plugin_android_lifecycle (a transitive dependency) requires
+    // compileSdk 36+; the filePicker AAR was still on 34. Pinned explicitly
+    // instead of following the Flutter default so all subprojects agree.
+    compileSdk = 36
+    // Flutter plugins (permission_handler, share_plus, etc.) require NDK 28.2+;
+// 27.0 made the release build fail at dependency validation.
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "org.parallel_sekai.pjsk_sticker"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
@@ -65,6 +67,13 @@ android {
                 null
             }
         }
+    }
+}
+
+kotlin {
+    // kotlinOptions is removed in AGP 9; the compilerOptions DSL replaces it.
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
     }
 }
 
