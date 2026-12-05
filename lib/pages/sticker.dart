@@ -16,6 +16,7 @@ import 'package:pjsk_sticker/editor/sticker_draft.dart';
 import 'package:pjsk_sticker/editor/sticker_render_scheduler.dart';
 import 'package:pjsk_sticker/editor/sticker_selection.dart';
 import 'package:pjsk_sticker/font_manager.dart';
+import 'package:pjsk_sticker/image_validation.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/settings.dart';
 import 'package:pjsk_sticker/sticker.dart';

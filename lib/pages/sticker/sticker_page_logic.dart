@@ -333,7 +333,7 @@ extension _StickerPageLogic on _StickerPageState {
     }
 
     // 验证文件头 magic bytes，仅允许 PNG/JPEG/GIF/WebP
-    if (!_isValidImageBytes(bytes)) {
+    if (!isValidImageBytes(bytes)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(S.of(context).invalidImageFormat)),
@@ -369,45 +369,6 @@ extension _StickerPageLogic on _StickerPageState {
     _createSticker();
   }
 
-  /// 通过 magic bytes 验证是否为支持的图片格式（PNG/JPEG/GIF/WebP）
-  static bool _isValidImageBytes(Uint8List bytes) {
-    if (bytes.length < 12) return false;
-
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
-    if (bytes[0] == 0x89 &&
-        bytes[1] == 0x50 &&
-        bytes[2] == 0x4E &&
-        bytes[3] == 0x47) {
-      return true;
-    }
-
-    // JPEG: FF D8 FF
-    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
-      return true;
-    }
-
-    // GIF: 47 49 46 38 (GIF87a / GIF89a)
-    if (bytes[0] == 0x47 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x38) {
-      return true;
-    }
-
-    // WebP: RIFF....WEBP
-    if (bytes[0] == 0x52 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x46 &&
-        bytes[8] == 0x57 &&
-        bytes[9] == 0x45 &&
-        bytes[10] == 0x42 &&
-        bytes[11] == 0x50) {
-      return true;
-    }
-
-    return false;
-  }
 
   Future<void> _clearCustomBackground() async {
     if (_customBgPath != null) {
