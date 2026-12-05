@@ -159,16 +159,20 @@ class ImageTextOverlay {
       fontSize: fontSize,
       color: color,
       letterSpacing: letterSpacing,
+      // No stroke requested means no shadow layers: building 360 of them would
+      // be pure overhead on the hot path, which runs per glyph when bent.
       shadows:
-          getOffsets(360)
-              .map(
-                (offset) => Shadow(
-                  color: Colors.white,
-                  offset: offset * edgeSize.toDouble(),
-                  blurRadius: 0,
-                ),
-              )
-              .toList(),
+          edgeSize <= 0
+              ? null
+              : getOffsets(360)
+                    .map(
+                      (offset) => Shadow(
+                        color: Colors.white,
+                        offset: offset * edgeSize.toDouble(),
+                        blurRadius: 0,
+                      ),
+                    )
+                    .toList(),
     );
   }
 
@@ -245,14 +249,16 @@ class ImageTextOverlay {
       final textPainter = textPainters[i];
       final layer = layers[i];
 
-      canvas.save();
+canvas.save();
 
-      // 创建带透明度的 Paint
-      final paint =
-          Paint()..color = Color.fromRGBO(255, 255, 255, layer.opacity);
-
-      // 使用 saveLayer 应用透明度到整个文字图层
-      canvas.saveLayer(null, paint);
+      // Group opacity needs an offscreen layer, but a fully opaque layer does
+      // not — skipping saveLayer there avoids a buffer allocation per layer.
+      final needsLayer = layer.opacity < 1.0;
+      if (needsLayer) {
+        final paint =
+            Paint()..color = Color.fromRGBO(255, 255, 255, layer.opacity);
+        canvas.saveLayer(null, paint);
+      }
 
       // 1. 先位移到目标位置（基于原始坐标系，不受旋转影响）
       canvas.translate(layer.pos.dx, layer.pos.dy);
@@ -269,7 +275,7 @@ class ImageTextOverlay {
         textPainter.paint(canvas, Offset.zero);
       }
 
-      canvas.restore(); // 恢复 saveLayer
+      if (needsLayer) canvas.restore(); // 恢复 saveLayer
       canvas.restore(); // 恢复 save
     }
 
@@ -304,8 +310,9 @@ class ImageTextOverlay {
       final lineCenterY = lineHeight * (i + 0.5);
       final lineSignedRadius = circleCenter.dy - lineCenterY;
 
-      // 使用 runes 拆分字符
-      final chars = line.runes.map((r) => String.fromCharCode(r)).toList();
+      // Split into grapheme clusters so combining marks, variation selectors and
+      // ZWJ emoji stay whole; rune-splitting would scatter their pieces.
+      final chars = line.characters.map((c) => c.toString()).toList();
 
       // 测量每个字符的宽度和高度
       final charPainters = <TextPainter>[];

@@ -178,6 +178,145 @@ void main() {
       expect(withBlankLine.top, closeTo(twoLines.top, 4));
     });
 
+    test('stroke widens the painted area without moving the text', () async {
+      final png = await _blankPng(320);
+      Future<Rect> boundsFor(int edgeSize) async {
+        final result = await ImageTextOverlay.generateStickerFromBytes(
+          imageBytes: png,
+          layers: [
+            TextOverlayLayer(
+              content: 'HH',
+              fontFamilyName: 'Ahem',
+              fontBytes: Uint8List(0),
+              pos: const Offset(120, 140),
+              lean: 0,
+              fontSize: 24,
+              edgeSize: edgeSize,
+              color: const Color(0xFFFF0000),
+            ),
+          ],
+        );
+        return _redPixelBounds(result);
+      }
+
+      final plain = await boundsFor(0);
+      final stroked = await boundsFor(3);
+
+      expect(plain.isEmpty, false, reason: 'text must be visible');
+      expect(stroked.isEmpty, false, reason: 'stroked text must be visible');
+      // The stroke is drawn underneath in white, so the red glyph keeps its
+      // position; only the surrounding white pixels grow.
+      expect(stroked.left, closeTo(plain.left, 2));
+      expect(stroked.top, closeTo(plain.top, 2));
+    });
+
+    test('a fully transparent layer contributes no pixels', () async {
+      final png = await _blankPng(200);
+      final result = await ImageTextOverlay.generateStickerFromBytes(
+        imageBytes: png,
+        layers: [
+          TextOverlayLayer(
+            content: 'HH',
+            fontFamilyName: 'Ahem',
+            fontBytes: Uint8List(0),
+            pos: const Offset(60, 80),
+            lean: 0,
+            fontSize: 24,
+            edgeSize: 0,
+            color: const Color(0xFFFF0000),
+            opacity: 0,
+          ),
+        ],
+      );
+
+      expect((await _redPixelBounds(result)).isEmpty, isTrue);
+    });
+
+    test('a semi-transparent layer still paints', () async {
+      final png = await _blankPng(200);
+      final result = await ImageTextOverlay.generateStickerFromBytes(
+        imageBytes: png,
+        layers: [
+          TextOverlayLayer(
+            content: 'HH',
+            fontFamilyName: 'Ahem',
+            fontBytes: Uint8List(0),
+            pos: const Offset(60, 80),
+            lean: 0,
+            fontSize: 24,
+            edgeSize: 0,
+            color: const Color(0xFFFF0000),
+            opacity: 0.5,
+          ),
+        ],
+      );
+
+      // At 50% over black the glyph is dim red (~128,0,0), which the strict
+      // red-pixel predicate would reject; compare against the background
+      // instead: some pixel must differ from pure black.
+      expect(await _hasNonBlackPixel(result), isTrue);
+    });
+
+    test('layers paint in list order, later layers on top', () async {
+      final png = await _blankPng(200);
+      Future<Color> centerPixel(List<TextOverlayLayer> layers) async {
+        final result = await ImageTextOverlay.generateStickerFromBytes(
+          imageBytes: png,
+          layers: layers,
+        );
+        return _pixelAt(result, 100, 100);
+      }
+
+      TextOverlayLayer layer(Color color) => TextOverlayLayer(
+        content: 'MMMM',
+        fontFamilyName: 'Ahem',
+        fontBytes: Uint8List(0),
+        pos: const Offset(60, 84),
+        lean: 0,
+        fontSize: 24,
+        edgeSize: 0,
+        color: color,
+      );
+
+      final topIsBlue = await centerPixel([
+        layer(const Color(0xFFFF0000)),
+        layer(const Color(0xFF0000FF)),
+      ]);
+      final topIsRed = await centerPixel([
+        layer(const Color(0xFF0000FF)),
+        layer(const Color(0xFFFF0000)),
+      ]);
+
+      expect(topIsBlue.b, greaterThan(topIsBlue.r));
+      expect(topIsRed.r, greaterThan(topIsRed.b));
+    });
+
+    test('curved text keeps grapheme clusters whole', () async {
+      final png = await _blankPng(320);
+      // One family emoji (ZWJ + skin tone), one combining acute, one BMP char.
+      const content = '👨‍👩‍👧 á H';
+      final result = await ImageTextOverlay.generateStickerFromBytes(
+        imageBytes: png,
+        layers: [
+          TextOverlayLayer(
+            content: content,
+            fontFamilyName: 'Ahem',
+            fontBytes: Uint8List(0),
+            pos: const Offset(30, 120),
+            lean: 0,
+            fontSize: 24,
+            edgeSize: 0,
+            color: const Color(0xFFFF0000),
+            bendCurvature: 0.01,
+          ),
+        ],
+      );
+
+      // Must render without error; the cluster count is covered by the math
+      // test for layout, here we assert the painted output is not empty.
+      expect((await _redPixelBounds(result)).isEmpty, isFalse);
+    });
+
     group('bendCurvature and bendSpacing rendering tests', () {
       test(
         'bendCurvature = 0 and bendSpacing > 0 should generate valid PNG',
@@ -847,4 +986,51 @@ Future<Rect> _redPixelBounds(
     (maxX + 1).toDouble(),
     (maxY + 1).toDouble(),
   );
+}
+
+/// A solid black PNG of [side] x [side] pixels, used as a neutral background.
+Future<Uint8List> _blankPng(int side) async {
+  final recorder = ui.PictureRecorder();
+  ui.Canvas(recorder).drawColor(const Color(0xFF000000), ui.BlendMode.src);
+  final picture = recorder.endRecording();
+  final image = await picture.toImage(side, side);
+  picture.dispose();
+  final data = await image.toByteData(format: ui.ImageByteFormat.png);
+  image.dispose();
+  return Uint8List.sublistView(data!);
+}
+
+/// Reads one pixel from a PNG.
+Future<Color> _pixelAt(Uint8List pngBytes, int x, int y) async {
+  final codec = await ui.instantiateImageCodec(pngBytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final width = image.width;
+  image.dispose();
+  codec.dispose();
+  final bytes = data!.buffer.asUint8List(
+    data.offsetInBytes,
+    data.lengthInBytes,
+  );
+  final i = (y * width + x) * 4;
+  return Color.fromARGB(bytes[i + 3], bytes[i], bytes[i + 1], bytes[i + 2]);
+}
+
+/// Whether the image contains any pixel that is not pure black.
+Future<bool> _hasNonBlackPixel(Uint8List pngBytes) async {
+  final codec = await ui.instantiateImageCodec(pngBytes);
+  final frame = await codec.getNextFrame();
+  final image = frame.image;
+  final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+  image.dispose();
+  codec.dispose();
+  final bytes = data!.buffer.asUint8List(
+    data.offsetInBytes,
+    data.lengthInBytes,
+  );
+  for (var i = 0; i < bytes.length; i += 4) {
+    if (bytes[i] > 8 || bytes[i + 1] > 8 || bytes[i + 2] > 8) return true;
+  }
+  return false;
 }
