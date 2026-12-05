@@ -70,6 +70,12 @@ class _StickerPageState extends State<StickerPage> {
   String? _customBgPath;
 
   late final StickerRenderScheduler _renderScheduler;
+
+  /// Whether the saved document has been read into this page.
+  ///
+  /// The final save on dispose must not run before that: it would capture the
+  /// placeholder defaults and overwrite the user's saved work.
+  bool _documentRestored = false;
   final StickerSelectionResolver _selectionResolver = StickerSelectionResolver();
   final EditorHistory _history = EditorHistory();
 
@@ -104,8 +110,11 @@ class _StickerPageState extends State<StickerPage> {
 
   @override
   void dispose() {
-    // Best-effort final save: the page is going away, so this cannot be awaited.
-    _saveInBackground(_captureDraft());
+    // Best-effort final save, but only once the document was actually loaded:
+    // closing the page mid-restore would otherwise persist the placeholders.
+    if (_documentRestored) {
+      _saveInBackground(_captureDraft());
+    }
     _renderScheduler.dispose();
     _contextController.dispose();
     super.dispose();

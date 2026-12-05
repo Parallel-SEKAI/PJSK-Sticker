@@ -125,6 +125,33 @@ void main() {
       expect(history.redo(), isNull);
     });
 
+    test('undo ends the coalescing run so the next edit is its own step', () {
+      final history = EditorHistory()..reset(_draft('a'));
+      history.record(_draft('b'), coalesceKey: 'opacity');
+      history.record(_draft('c'));
+
+      expect(history.undo()?.layers.single.content, 'b');
+      // Editing again with the same key must not merge into the older run: the
+      // step must be recorded so undo walks back to b, not straight to a.
+      history.record(_draft('d'), coalesceKey: 'opacity');
+
+      expect(history.undoCount, 2);
+      expect(history.undo()?.layers.single.content, 'b');
+      expect(history.undo()?.layers.single.content, 'a');
+      expect(history.canUndo, isFalse);
+    });
+
+    test('redo ends the coalescing run as well', () {
+      final history = EditorHistory()..reset(_draft('a'));
+      history.record(_draft('b'), coalesceKey: 'opacity');
+      history.undo();
+      history.redo();
+      history.record(_draft('c'), coalesceKey: 'opacity');
+
+      expect(history.undoCount, 2);
+      expect(history.undo()?.layers.single.content, 'b');
+    });
+
     test('a full undo/redo round trip returns the same content', () {
       final history = EditorHistory()..reset(_draft('a'));
       final states = [_draft('b', sticker: 2), _draft('c', sticker: 3)];

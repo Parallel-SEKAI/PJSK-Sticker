@@ -6,6 +6,12 @@ const String _channelName = 'org.parallel_sekai.pjsk_sticker/media_store';
 
 final Uint8List _png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47]);
 
+/// Stands in for the platform permission prompt.
+Future<bool> _granted() async => true;
+
+/// Stands in for a denied permission prompt.
+Future<bool> _denied() async => false;
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -27,7 +33,10 @@ void main() {
   }
 
   group('StickerImageSaveService on Android', () {
-    const service = StickerImageSaveService(forceAndroid: true);
+    const service = StickerImageSaveService(
+      forceAndroid: true,
+      requestStoragePermission: _granted,
+    );
 
     test('sends the image and reports the returned location', () async {
       MethodCall? received;
@@ -93,6 +102,28 @@ void main() {
           ),
         ),
       );
+    });
+
+    test('reports unavailable when storage permission is denied', () async {
+      // Older Android releases need the legacy write grant; refusing it must
+      // not look like a successful save.
+      var channelCalled = false;
+      mockChannel((call) async {
+        channelCalled = true;
+        return 'content://media/1';
+      });
+
+      const deniedService = StickerImageSaveService(
+        forceAndroid: true,
+        requestStoragePermission: _denied,
+      );
+      final result = await deniedService.savePng(
+        pngBytes: _png,
+        fileName: 'pjsk_1.png',
+      );
+
+      expect(result.status, StickerSaveStatus.unavailable);
+      expect(channelCalled, isFalse);
     });
 
     test('reports a missing channel implementation', () async {

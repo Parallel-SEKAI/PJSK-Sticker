@@ -39,6 +39,13 @@ class EditorHistory {
 
   StickerDraft? get current => _current;
 
+  /// The coalescing run currently accepting further edits, or `null`.
+  ///
+  /// Tracked separately from the stored entries: after an undo or redo the top
+  /// entry can still carry a key from an earlier run, and matching against it
+  /// would merge unrelated edits into a step the user has already left.
+  String? _activeCoalesceKey;
+
   /// Records [draft] as the new current state after a committed edit.
   ///
   /// Pass [coalesceKey] for continuous edits so repeated changes with the same
@@ -49,17 +56,19 @@ class EditorHistory {
     if (previous != null && previous.sameContentAs(draft)) return;
 
     if (previous != null) {
-      final lastIndex = _undo.length - 1;
       final shouldCoalesce =
           coalesceKey != null &&
-          lastIndex >= 0 &&
-          _undo[lastIndex].coalesceKey == coalesceKey;
+          _activeCoalesceKey == coalesceKey &&
+          _undo.isNotEmpty;
       if (!shouldCoalesce) {
-        _undo.add(EditorHistoryEntry(draft: previous, coalesceKey: coalesceKey));
+        _undo.add(
+          EditorHistoryEntry(draft: previous, coalesceKey: coalesceKey),
+        );
         if (_undo.length > limit) _undo.removeAt(0);
       }
     }
 
+    _activeCoalesceKey = coalesceKey;
     _current = draft;
     _redo.clear();
   }
@@ -68,6 +77,7 @@ class EditorHistory {
   void reset(StickerDraft draft) {
     _undo.clear();
     _redo.clear();
+    _activeCoalesceKey = null;
     _current = draft;
   }
 
@@ -80,6 +90,8 @@ class EditorHistory {
       _redo.add(EditorHistoryEntry(draft: currentDraft, coalesceKey: null));
       if (_redo.length > limit) _redo.removeAt(0);
     }
+    // Leaving the run: further edits must start their own step.
+    _activeCoalesceKey = null;
     _current = entry.draft;
     return entry.draft;
   }
@@ -93,6 +105,8 @@ class EditorHistory {
       _undo.add(EditorHistoryEntry(draft: currentDraft, coalesceKey: null));
       if (_undo.length > limit) _undo.removeAt(0);
     }
+    // Leaving the run: further edits must start their own step.
+    _activeCoalesceKey = null;
     _current = entry.draft;
     return entry.draft;
   }
@@ -101,8 +115,6 @@ class EditorHistory {
   ///
   /// Call when a continuous gesture finishes (slider release, field blur).
   void endCoalescing() {
-    if (_undo.isEmpty) return;
-    final last = _undo.removeLast();
-    _undo.add(EditorHistoryEntry(draft: last.draft, coalesceKey: null));
+    _activeCoalesceKey = null;
   }
 }

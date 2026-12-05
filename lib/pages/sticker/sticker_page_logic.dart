@@ -63,6 +63,7 @@ extension _StickerPageLogic on _StickerPageState {
     });
     // The restored document is the baseline: it is not itself undoable.
     _history.reset(_captureDraft());
+    _documentRestored = true;
     await _createSticker();
   }
 
@@ -256,6 +257,9 @@ extension _StickerPageLogic on _StickerPageState {
         pngBytes: bytes,
         fileName: fileName,
         shareText: shareText,
+        // iPad needs an anchor rect for the share popover; a small rect at the
+        // window centre works on every platform and is ignored elsewhere.
+        sharePositionOrigin: _shareAnchor(),
       );
       if (!mounted) return;
       switch (result.status) {
@@ -284,6 +288,16 @@ extension _StickerPageLogic on _StickerPageState {
       if (kDebugMode) print('Export failed: $e');
       if (mounted) _showExportFailure(S.of(context).exportFailed(e.toString()));
     }
+  }
+
+  /// A small rectangle used as the share sheet anchor.
+  Rect _shareAnchor() {
+    final size = MediaQuery.of(context).size;
+    return Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2),
+      width: 1,
+      height: 1,
+    );
   }
 
   void _showExportFailure(String message) {
@@ -346,8 +360,16 @@ extension _StickerPageLogic on _StickerPageState {
     }
 
     // 复制到应用私有目录
+    //
+    // Each pick gets its own file. Overwriting one fixed name made two different
+    // images look identical to the draft fingerprint (same path), so undo
+    // skipped the step and an export could still reuse the previous render.
+    // Older files are kept because undo snapshots reference them.
     final appDir = await getApplicationDocumentsDirectory();
-    final customBgFile = File('${appDir.path}/custom_background.png');
+    final customBgFile = File(
+      '${appDir.path}/custom_background_'
+      '${DateTime.now().microsecondsSinceEpoch}.png',
+    );
     await customBgFile.writeAsBytes(bytes);
     return customBgFile.path;
   }

@@ -83,6 +83,9 @@ extension _StickerPageLayers on _StickerPageState {
         fontSize: originalLayer.fontSize,
         edgeSize: originalLayer.edgeSize,
         font: originalLayer.font,
+        // The name is what rendering resolves against: copying only the stale
+        // index would let the duplicate pick a different typeface.
+        fontName: originalLayer.fontName,
         useCustomColor: originalLayer.useCustomColor,
         customColor: originalLayer.customColor,
         opacity: originalLayer.opacity,
@@ -179,6 +182,9 @@ extension _StickerPageLayers on _StickerPageState {
   }
 
   void _selectLayer(String id) {
+    // Selecting another layer ends the current edit run, so a later edit of the
+    // same property does not merge across the switch.
+    _history.endCoalescing();
     _update(() {
       _currentLayerId = id;
       _contextController.text = _currentLayer.content;

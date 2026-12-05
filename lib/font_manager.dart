@@ -78,6 +78,12 @@ class FontManager {
   static final FontManager instance = FontManager._();
 
   List<FontInfo> _fonts = [];
+
+  /// Whether the persisted font list has been read into [_fonts].
+  ///
+  /// Saving before this is true would write the in-memory list — empty when
+  /// startup failed — over the stored records and erase every installed font.
+  bool _loadedFontList = false;
   List<FontInfo> get fonts => List.unmodifiable(_fonts);
 
   bool get hasFonts => _fonts.any((f) => f.filePath != null);
@@ -286,6 +292,8 @@ class FontManager {
         _fonts = [];
       }
     }
+    // The stored state is now known; later saves may replace it.
+    _loadedFontList = true;
     // 验证本地文件是否存在且格式有效
     bool changed = false;
     for (var font in _fonts) {
@@ -461,7 +469,16 @@ class FontManager {
       );
     }
 
-    final response = await http.get(uri);
+    // A dead server must not hold the whole serialized queue hostage: font
+    // installs, deletions and registrations all wait behind this call.
+    final response = await http
+        .get(uri)
+        .timeout(
+          const Duration(seconds: 30),
+          onTimeout: () => throw const FontManagerException(
+            'Font download timed out',
+          ),
+        );
     if (response.statusCode != 200) {
       throw FontManagerException('HTTP ${response.statusCode}');
     }
@@ -714,10 +731,20 @@ class FontManager {
   }
 
   Future<void> _saveFontList() async {
+    if (!_loadedFontList) {
+      throw const FontManagerException(
+        'Refusing to save the font list before it has been loaded',
+      );
+    }
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final saved = await prefs.setString(
       'font_list',
       jsonEncode(_fonts.map((f) => f.toJson()).toList()),
     );
+    // A silent failure here lets callers delete the replaced file while the
+    // stored list still points at it, so the font disappears after a restart.
+    if (!saved) {
+      throw const FontManagerException('Could not persist the font list');
+    }
   }
 }

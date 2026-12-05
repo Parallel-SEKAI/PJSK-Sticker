@@ -501,17 +501,21 @@ class StickerConfigArchive {
     }
     var totalBytes = 0;
     for (final file in files) {
-      final content = file.content;
-      final size = content is List<int> ? content.length : file.size;
+      // Only the size declared in the archive header: reading `content` would
+      // decompress the entry and cache it, which is exactly what this limit
+      // exists to prevent for an oversized or bomb-shaped archive.
+      final size = file.size;
       if (size > 0) {
         totalBytes += size;
       }
-    }
-    if (totalBytes > kMaxArchiveUncompressedBytes) {
-      throw FormatException(
-        'Archive expands to too many bytes: $totalBytes '
-        '(limit $kMaxArchiveUncompressedBytes bytes)',
-      );
+      // Fail as soon as the running total is over budget, without walking the
+      // rest of the entries.
+      if (totalBytes > kMaxArchiveUncompressedBytes) {
+        throw FormatException(
+          'Archive expands to too many bytes: $totalBytes '
+          '(limit $kMaxArchiveUncompressedBytes bytes)',
+        );
+      }
     }
   }
 

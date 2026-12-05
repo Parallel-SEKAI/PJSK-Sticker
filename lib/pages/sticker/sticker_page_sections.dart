@@ -142,6 +142,13 @@ extension _StickerPageSections on _StickerPageState {
                 });
                 _debouncedCreateSticker(coalesceKey: 'layer.content');
               },
+              // Leaving the field ends the typing run, so coming back later
+              // starts a new undo step instead of extending the old one.
+              onEditingComplete: _history.endCoalescing,
+              onTapOutside: (_) {
+                _history.endCoalescing();
+                FocusScope.of(context).unfocus();
+              },
             ),
           ],
         ),
@@ -653,6 +660,9 @@ extension _StickerPageSections on _StickerPageState {
             max: max,
             divisions: divisions,
             onChanged: enabled ? onChanged : null,
+            // Releasing the thumb ends this drag: the next drag is a new undo
+            // step instead of extending the same one.
+            onChangeEnd: enabled ? (_) => _history.endCoalescing() : null,
           ),
         ),
       ],
@@ -705,6 +715,7 @@ extension _StickerPageSections on _StickerPageState {
             max: max,
             divisions: divisions,
             onChanged: enabled ? onChanged : null,
+            onChangeEnd: enabled ? (_) => _history.endCoalescing() : null,
           ),
         ),
       ],

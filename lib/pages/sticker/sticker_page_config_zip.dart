@@ -152,6 +152,14 @@ extension _StickerPageConfigZip on _StickerPageState {
       // the live background once the import has been committed.
       final rawBackground = stickerData['customBackgroundBytes'];
       if (rawBackground is Uint8List) {
+        // A readable-looking payload is not enough: the renderer would fall back
+        // to Miku while the import still reported success. Decode it first, the
+        // same way the manual picker validates its image.
+        if (!isValidImageBytes(rawBackground)) {
+          throw const ConfigParseException(
+            'The custom background is not a supported image',
+          );
+        }
         final appDir = await getApplicationDocumentsDirectory();
         stagedBackground = File(
           '${appDir.path}/custom_bg_importing_'

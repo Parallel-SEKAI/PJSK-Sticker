@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:share_plus/share_plus.dart';
 
 /// Outcome of a save request, so the UI can tell "saved", "user cancelled" and
@@ -50,9 +51,11 @@ class StickerImageSaveService {
   const StickerImageSaveService({
     @visibleForTesting MethodChannel? channel,
     @visibleForTesting bool? forceAndroid,
+    @visibleForTesting Future<bool> Function()? requestStoragePermission,
     // A private field cannot be a named parameter, so it is assigned here.
   }) : _channelOverride = channel,
-       _forceAndroid = forceAndroid; // ignore: prefer_initializing_formals
+       _forceAndroid = forceAndroid, // ignore: prefer_initializing_formals
+       _requestStoragePermission = requestStoragePermission; // ignore: prefer_initializing_formals
 
   static const MethodChannel _defaultChannel = MethodChannel(
     'org.parallel_sekai.pjsk_sticker/media_store',
@@ -62,6 +65,7 @@ class StickerImageSaveService {
 
   final MethodChannel? _channelOverride;
   final bool? _forceAndroid;
+  final Future<bool> Function()? _requestStoragePermission;
 
   MethodChannel get _channel => _channelOverride ?? _defaultChannel;
 
@@ -74,11 +78,36 @@ class StickerImageSaveService {
     required Uint8List pngBytes,
     required String fileName,
     String? shareText,
+    Rect? sharePositionOrigin,
   }) async {
     if (_isAndroid) {
+      // Below API 29 the MediaStore insert needs WRITE_EXTERNAL_STORAGE, which
+      // is no longer requested at startup. Ask when the user actually exports
+      // instead of blocking launch on a permission prompt.
+      if (!await _ensureStoragePermission()) {
+        return const StickerSaveResult.unavailable();
+      }
       return _saveWithMediaStore(pngBytes, fileName);
     }
-    return _saveToDocumentsAndShare(pngBytes, fileName, shareText);
+    return _saveToDocumentsAndShare(
+      pngBytes,
+      fileName,
+      shareText,
+      sharePositionOrigin,
+    );
+  }
+
+  /// Whether the app may write to shared storage.
+  ///
+  /// Android 10+ needs no permission, so the default implementation reports
+  /// success there; older releases ask for it on demand.
+  Future<bool> _ensureStoragePermission() async {
+    final request = _requestStoragePermission;
+    if (request != null) return request();
+    final status = await Permission.storage.status;
+    if (status.isGranted) return true;
+    final requested = await Permission.storage.request();
+    return requested.isGranted;
   }
 
   Future<StickerSaveResult> _saveWithMediaStore(
@@ -107,6 +136,7 @@ class StickerImageSaveService {
     Uint8List pngBytes,
     String fileName,
     String? shareText,
+    Rect? sharePositionOrigin,
   ) async {
     final directory = await getApplicationDocumentsDirectory();
     final exportDirectory = Directory('${directory.path}/exports');
@@ -122,6 +152,9 @@ class StickerImageSaveService {
       ShareParams(
         files: [XFile(file.path, mimeType: 'image/png')],
         text: shareText,
+        // iPad presents the sheet as a popover and rejects the call without an
+        // anchor rectangle; other platforms ignore it.
+        sharePositionOrigin: sharePositionOrigin,
       ),
     );
     return StickerSaveResult.saved(file.path);
