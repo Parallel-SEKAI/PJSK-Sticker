@@ -52,14 +52,17 @@ extension _StickerPageLayers on _StickerPageState {
   }
 
   void _toggleLayerLock(String id) {
+    final index = _layers.indexWhere((l) => l.id == id);
+    if (index == -1) {
+      if (kDebugMode) print('Layer with id $id not found');
+      return;
+    }
     _update(() {
-      final index = _layers.indexWhere((l) => l.id == id);
-      if (index == -1) {
-        if (kDebugMode) print('Layer with id $id not found');
-        return;
-      }
       _layers[index].locked = !_layers[index].locked;
     });
+    // Locking changes the document but not the pixels, so persist without
+    // re-rendering. Without this a lock toggle would be lost on restart.
+    _saveInBackground(_captureDraft());
   }
 
   void _duplicateLayer(int index) {
@@ -70,14 +73,19 @@ extension _StickerPageLayers on _StickerPageState {
 
     _update(() {
       final originalLayer = _layers[index];
-      // 由于 copyWith 会保留原 id，需要创建一个新的 TextLayer
+      // Duplicating copies the rendered content verbatim. The "copy" suffix is a
+      // localized label that only makes sense in the layer list, so it must not
+      // leak into the sticker text itself.
       final duplicatedLayer = TextLayer(
-        content: "${originalLayer.content}${S.of(context).copyLayerSuffix}",
+        content: originalLayer.content,
         pos: originalLayer.pos,
         lean: originalLayer.lean,
         fontSize: originalLayer.fontSize,
         edgeSize: originalLayer.edgeSize,
         font: originalLayer.font,
+        // The name is what rendering resolves against: copying only the stale
+        // index would let the duplicate pick a different typeface.
+        fontName: originalLayer.fontName,
         useCustomColor: originalLayer.useCustomColor,
         customColor: originalLayer.customColor,
         opacity: originalLayer.opacity,
@@ -174,6 +182,9 @@ extension _StickerPageLayers on _StickerPageState {
   }
 
   void _selectLayer(String id) {
+    // Selecting another layer ends the current edit run, so a later edit of the
+    // same property does not merge across the switch.
+    _history.endCoalescing();
     _update(() {
       _currentLayerId = id;
       _contextController.text = _currentLayer.content;

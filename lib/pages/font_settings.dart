@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path/path.dart' as p;
 import 'package:pjsk_sticker/font_manager.dart';
@@ -70,10 +71,19 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
       return;
     }
 
+    // 名称合法性提前校验，避免发起网络请求后才发现无法落盘。
+    if (FontManager.validateFontName(name) != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(s.enterFontName)));
+      return;
+    }
+
     setState(() => _downloading = true);
     try {
+      // downloadFont 内部依次完成"落盘 → 校验 → 注册 → 持久化"，
+      // 任一环节失败都会抛异常并回滚，这里不需要再单独调用 registerFont。
       await FontManager.instance.downloadFont(name, url);
-      await FontManager.instance.registerFont(name);
       if (mounted) {
         ScaffoldMessenger.of(
           context,
@@ -81,6 +91,24 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
         _nameController.clear();
         _urlController.clear();
         setState(() {});
+      }
+    } on FontRegistrationException catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FontSettings] downloadFont register failed: $e');
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.fontRegisterFailed)));
+      }
+    } on FontNameException catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FontSettings] downloadFont invalid name: $e');
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.enterFontName)));
       }
     } catch (e) {
       if (mounted) {
@@ -260,6 +288,16 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
         return;
       }
 
+      // 路径分隔符等字符会让字体无法落盘，这里提前拦截。
+      if (FontManager.validateFontName(name) != null) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(SnackBar(content: Text(s.enterFontName)));
+        }
+        return;
+      }
+
       final shouldOverwrite = await _checkDuplicateName(name);
       if (!shouldOverwrite) return;
 
@@ -283,6 +321,25 @@ class _FontSettingsPageState extends State<FontSettingsPage> {
             context,
           ).showSnackBar(SnackBar(content: Text(s.fontAlreadyExists(name))));
         }
+      }
+    } on FontRegistrationException catch (e) {
+      // 文件已写入但注册失败，FontManager 已回滚，不能提示成功。
+      if (kDebugMode) {
+        debugPrint('[FontSettings] addLocalFont register failed: $e');
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.fontRegisterFailed)));
+      }
+    } on FontNameException catch (e) {
+      if (kDebugMode) {
+        debugPrint('[FontSettings] addLocalFont invalid name: $e');
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(s.enterFontName)));
       }
     } on FileSystemException catch (e) {
       if (mounted) {

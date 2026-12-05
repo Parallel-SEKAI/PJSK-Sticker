@@ -97,6 +97,7 @@
   "checkForUpdates": "Check for Updates",
   "checkingForUpdates": "Checking for updates...",
   "alreadyLatestVersion": "You're already on the latest version",
+  "ignoredUpdateVersion": "Version {version} is ignored. Visit the releases page when you want to update.",
   "updateCheckFailed": "Failed to check updates. Please try again later.",
   "newVersionFound": "New version {version} available",
   "releaseDate": "Release Date: {date}",
@@ -150,5 +151,9 @@
   "fromLocal": "From Local",
   "fontFileTooLargeHint": "Large font files may take some time to copy.",
   "continueButton": "Continue",
-  "multipleFilesSelected": "Please select only one font file at a time"
+  "multipleFilesSelected": "Please select only one font file at a time",
+  "savePreferencesFailed": "Could not save your work. Please try again.",
+  "exportUnavailable": "Saving is not available on this platform",
+  "undo": "Undo",
+  "redo": "Redo"
 }

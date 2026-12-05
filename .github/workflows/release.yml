@@ -29,10 +29,19 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      - name: Setup Java
+        if: matrix.platform == 'Android'
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: "temurin"
+          cache: gradle
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: "stable"
+          flutter-version-file: .fvmrc
+          cache: true
 
       # 仅在编译 Linux 时安装必要的系统库
       - name: Install Linux dependencies

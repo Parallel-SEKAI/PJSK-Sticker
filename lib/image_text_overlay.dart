@@ -40,37 +40,71 @@ class ImageTextOverlay {
   static Future<Uint8List> generateStickerFromBytes({
     required Uint8List imageBytes,
     required List<TextOverlayLayer> layers,
+    bool disposeImage = true,
   }) async {
     final bgImage = await _decodeImageFromBytes(imageBytes);
+    return _render(bgImage, layers, disposeImage: disposeImage);
+  }
 
-    // 预加载所有唯一的字体
-    final Map<String, Uint8List> uniqueFonts = {};
-    for (var layer in layers) {
-      if (layer.fontBytes.isNotEmpty) {
-        uniqueFonts[layer.fontFamilyName] = layer.fontBytes;
+  /// Renders onto an already decoded background.
+  ///
+  /// Callers that have already decoded the image (for example to validate a
+  /// user-supplied one) pass it here instead of encoding and decoding again.
+  /// Ownership transfers to this method when [disposeImage] is true.
+  static Future<Uint8List> generateStickerFromImage({
+    required ui.Image background,
+    required List<TextOverlayLayer> layers,
+    bool disposeImage = true,
+  }) {
+    return _render(background, layers, disposeImage: disposeImage);
+  }
+
+  static Future<Uint8List> _render(
+    ui.Image bgImage,
+    List<TextOverlayLayer> layers, {
+    required bool disposeImage,
+  }) async {
+    // Everything created below owns native memory; release it on both the
+    // success and the failure path, otherwise repeated renders leak.
+    ui.Image? composited;
+    try {
+      // 预加载所有唯一的字体
+      final Map<String, Uint8List> uniqueFonts = {};
+      for (var layer in layers) {
+        if (layer.fontBytes.isNotEmpty) {
+          uniqueFonts[layer.fontFamilyName] = layer.fontBytes;
+        }
       }
-    }
 
-    for (var entry in uniqueFonts.entries) {
-      await _loadFontFromBytes(entry.value, entry.key);
-    }
+      for (var entry in uniqueFonts.entries) {
+        await _loadFontFromBytes(entry.value, entry.key);
+      }
 
-    List<TextPainter> textPainters = [];
-    for (var layer in layers) {
-      final textPainter = await _createTextPainter(
-        content: layer.content,
-        fontSize: layer.fontSize,
-        edgeSize: layer.edgeSize,
-        fontFamilyName: layer.fontFamilyName,
-        color: layer.color,
-        letterSpacing: layer.bendSpacing,
+      final textPainters = <TextPainter>[];
+      for (var layer in layers) {
+        final textPainter = await _createTextPainter(
+          content: layer.content,
+          fontSize: layer.fontSize,
+          edgeSize: layer.edgeSize,
+          fontFamilyName: layer.fontFamilyName,
+          color: layer.color,
+          letterSpacing: layer.bendSpacing,
+        );
+        textPainters.add(textPainter);
+      }
+
+      composited = await _compositeImages(bgImage, textPainters, layers);
+      final byteData = await composited.toByteData(
+        format: ui.ImageByteFormat.png,
       );
-      textPainters.add(textPainter);
+      if (byteData == null) {
+        throw StateError('Could not encode the composited image as PNG');
+      }
+      return byteData.buffer.asUint8List();
+    } finally {
+      composited?.dispose();
+      if (disposeImage) bgImage.dispose();
     }
-
-    final image = await _compositeImages(bgImage, textPainters, layers);
-    final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    return byteData!.buffer.asUint8List();
   }
 
   static Future<ui.Image> _decodeImageFromBytes(Uint8List imageData) async {
@@ -125,16 +159,20 @@ class ImageTextOverlay {
       fontSize: fontSize,
       color: color,
       letterSpacing: letterSpacing,
+      // No stroke requested means no shadow layers: building 360 of them would
+      // be pure overhead on the hot path, which runs per glyph when bent.
       shadows:
-          getOffsets(360)
-              .map(
-                (offset) => Shadow(
-                  color: Colors.white,
-                  offset: offset * edgeSize.toDouble(),
-                  blurRadius: 0,
-                ),
-              )
-              .toList(),
+          edgeSize <= 0
+              ? null
+              : getOffsets(360)
+                    .map(
+                      (offset) => Shadow(
+                        color: Colors.white,
+                        offset: offset * edgeSize.toDouble(),
+                        blurRadius: 0,
+                      ),
+                    )
+                    .toList(),
     );
   }
 
@@ -211,43 +249,43 @@ class ImageTextOverlay {
       final textPainter = textPainters[i];
       final layer = layers[i];
 
-      canvas.save();
+canvas.save();
 
-      // 创建带透明度的 Paint
-      final paint =
-          Paint()..color = Color.fromRGBO(255, 255, 255, layer.opacity);
-
-      // 使用 saveLayer 应用透明度到整个文字图层
-      canvas.saveLayer(null, paint);
+      // Group opacity needs an offscreen layer, but a fully opaque layer does
+      // not — skipping saveLayer there avoids a buffer allocation per layer.
+      final needsLayer = layer.opacity < 1.0;
+      if (needsLayer) {
+        final paint =
+            Paint()..color = Color.fromRGBO(255, 255, 255, layer.opacity);
+        canvas.saveLayer(null, paint);
+      }
 
       // 1. 先位移到目标位置（基于原始坐标系，不受旋转影响）
       canvas.translate(layer.pos.dx, layer.pos.dy);
 
-      // 判断是否使用弯曲绘制（曲率模式）
-      final useCurvature = layer.bendCurvature.abs() > 1e-6;
+      // 直排和弯排都绕未弯曲的文字块中心旋转。
+      final textCenter = textPainter.size.center(Offset.zero);
+      canvas.translate(textCenter.dx, textCenter.dy);
+      canvas.rotate(-layer.lean * pi / 180);
+      canvas.translate(-textCenter.dx, -textCenter.dy);
 
-      if (!useCurvature) {
-        // 直线模式：保持原有逻辑，bendSpacing 通过 letterSpacing 生效
-        final halfWidth = textPainter.width / 2;
-        final halfHeight = textPainter.height / 2;
-
-        // lean 围绕直线文字中心旋转
-        canvas.translate(halfWidth, halfHeight);
-        canvas.rotate(-layer.lean * pi / 180);
-        canvas.translate(-halfWidth, -halfHeight);
-
-        textPainter.paint(canvas, Offset.zero);
-      } else {
-        // 曲率模式：逐字符绘制
+      if (layer.bendCurvature.abs() > 1e-6) {
         _drawCurvedText(canvas: canvas, layer: layer, textPainter: textPainter);
+      } else {
+        textPainter.paint(canvas, Offset.zero);
       }
 
-      canvas.restore(); // 恢复 saveLayer
+      if (needsLayer) canvas.restore(); // 恢复 saveLayer
       canvas.restore(); // 恢复 save
     }
 
     final picture = recorder.endRecording();
-    return await picture.toImage(bgImage.width, bgImage.height);
+    try {
+      return await picture.toImage(bgImage.width, bgImage.height);
+    } finally {
+      // The picture holds a recorded display list of its own.
+      picture.dispose();
+    }
   }
 
   /// 绘制曲率模式文字
@@ -256,135 +294,68 @@ class ImageTextOverlay {
     required TextOverlayLayer layer,
     required TextPainter textPainter,
   }) {
-    // 计算圆心和半径
-    final signedRadius = 1.0 / layer.bendCurvature;
-    final circleCenter = Offset(
-      textPainter.width / 2,
-      textPainter.height / 2 + signedRadius,
+    final circleCenter = calculateCircleCenter(
+      bendCurvature: layer.bendCurvature,
+      textWidth: textPainter.width,
+      textHeight: textPainter.height,
     );
-
-    // 应用整体 lean 旋转，围绕 circleCenter
-    canvas.translate(circleCenter.dx, circleCenter.dy);
-    canvas.rotate(-layer.lean * pi / 180);
-    canvas.translate(-circleCenter.dx, -circleCenter.dy);
-
     final lines = layer.content.split("\n");
     final lineHeight = textPainter.height / lines.length;
 
-    double currentY = 0;
+    for (int i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.isEmpty) continue;
 
-    for (final line in lines) {
-      if (line.isEmpty) {
-        currentY += lineHeight;
-        continue;
-      }
+      // 使用原始行号，确保空行仍占用高度。
+      final lineCenterY = lineHeight * (i + 0.5);
+      final lineSignedRadius = circleCenter.dy - lineCenterY;
 
-      // 计算当前行的圆心偏移
-      final lineCenterY = currentY + lineHeight / 2;
-      final lineDelta = lineCenterY - textPainter.height / 2;
-      final lineSignedRadius = signedRadius - lineDelta;
-
-      // 保护最小半径（保持符号）
-      final minRadius = 20.0;
-      final lineRadius =
-          lineSignedRadius.abs() < minRadius
-              ? (lineSignedRadius >= 0 ? minRadius : -minRadius)
-              : lineSignedRadius;
-
-      // 使用 runes 拆分字符
-      final chars = line.runes.map((r) => String.fromCharCode(r)).toList();
+      // Split into grapheme clusters so combining marks, variation selectors and
+      // ZWJ emoji stay whole; rune-splitting would scatter their pieces.
+      final chars = line.characters.map((c) => c.toString()).toList();
 
       // 测量每个字符的宽度和高度
       final charPainters = <TextPainter>[];
-      final charWidths = <double>[];
-      final charHeights = <double>[];
-
       for (final char in chars) {
-        final painter = _createSingleCharPainter(
-          char: char,
-          fontFamilyName: layer.fontFamilyName,
-          fontSize: layer.fontSize,
-          edgeSize: layer.edgeSize,
-          color: layer.color,
+        charPainters.add(
+          _createSingleCharPainter(
+            char: char,
+            fontFamilyName: layer.fontFamilyName,
+            fontSize: layer.fontSize,
+            edgeSize: layer.edgeSize,
+            color: layer.color,
+          ),
         );
-        charPainters.add(painter);
-        charWidths.add(painter.width);
-        charHeights.add(painter.height);
       }
 
-      // 计算总弧长（负 bendSpacing 做 clamp）
-      double totalArcLength = 0;
-      for (int j = 0; j < chars.length; j++) {
-        final charWidth = charWidths[j];
-        totalArcLength += charWidth;
-        if (j < chars.length - 1) {
-          // clamp spacing 不小于 -charWidth * 0.8
-          final clampedSpacing = max(layer.bendSpacing, -charWidth * 0.8);
-          totalArcLength += clampedSpacing;
-        }
-      }
+      // 限制负间距，避免后一个字符的起点倒退。
+      final advances = [
+        for (int j = 0; j < charPainters.length; j++)
+          charPainters[j].width +
+              (j == charPainters.length - 1
+                  ? 0.0
+                  : max(layer.bendSpacing, -charPainters[j].width * 0.8)),
+      ];
+      double arcCursor = -advances.reduce((a, b) => a + b) / 2;
 
-      // 字符总弧长居中排布
-      double arcCursor = -totalArcLength / 2;
-
-      // 逐字符绘制
-      for (int j = 0; j < chars.length; j++) {
+      for (int j = 0; j < charPainters.length; j++) {
         final charPainter = charPainters[j];
-        final charWidth = charWidths[j];
-        final charHeight = charHeights[j];
-
-        // 字符中心弧长
-        final charArcCenter = arcCursor + charWidth / 2;
-
-        // 计算角度
-        final absRadius = lineRadius.abs();
-        final theta = charArcCenter / absRadius;
+        final layout = calculateCharLayout(
+          circleCenter: circleCenter,
+          lineSignedRadius: lineSignedRadius,
+          charArcCenter: arcCursor + charPainter.width / 2,
+          charWidth: charPainter.width,
+          charHeight: charPainter.height,
+        );
 
         canvas.save();
-
-        // 根据曲率正负计算 anchor 和 rotation
-        final Offset anchor;
-        final Offset paintOffset;
-        final double rotation;
-
-        if (lineRadius > 0) {
-          // 正曲率：圆心在下方
-          anchor = Offset(
-            circleCenter.dx + absRadius * sin(theta),
-            circleCenter.dy - absRadius * cos(theta),
-          );
-          paintOffset = Offset(-charWidth / 2, -charHeight);
-          rotation = theta;
-        } else {
-          // 负曲率：圆心在上方
-          anchor = Offset(
-            circleCenter.dx + absRadius * sin(theta),
-            circleCenter.dy + absRadius * cos(theta),
-          );
-          paintOffset = Offset(-charWidth / 2, 0);
-          rotation = -theta;
-        }
-
-        // 移动到 anchor 点
-        canvas.translate(anchor.dx, anchor.dy);
-
-        // 旋转
-        canvas.rotate(rotation);
-
-        // 绘制字符
-        charPainter.paint(canvas, paintOffset);
-
+        canvas.translate(layout.anchor.dx, layout.anchor.dy);
+        canvas.rotate(layout.rotation);
+        charPainter.paint(canvas, layout.paintOffset);
         canvas.restore();
 
-        // 更新弧长游标
-        arcCursor += charWidth;
-        if (j < chars.length - 1) {
-          final clampedSpacing = max(layer.bendSpacing, -charWidth * 0.8);
-          arcCursor += clampedSpacing;
-        }
+        arcCursor += advances[j];
       }
-
-      currentY += lineHeight;
     }
   }
 
@@ -411,72 +382,44 @@ class ImageTextOverlay {
     return Offset(textWidth / 2, textHeight / 2 + signedRadius);
   }
 
-  /// 测试辅助：计算单个字符的布局信息
+  /// 字符中心贴合圆弧，曲率趋于零时回到该行的直排中心线。
   @visibleForTesting
   static CharLayoutInfo calculateCharLayout({
-    required double bendCurvature,
     required Offset circleCenter,
     required double lineSignedRadius,
     required double charArcCenter,
     required double charWidth,
     required double charHeight,
   }) {
-    // 保护最小半径
-    final minRadius = 20.0;
+    // 保护最小半径，保留当前行的弯曲方向。
+    const minRadius = 20.0;
     final lineRadius =
         lineSignedRadius.abs() < minRadius
             ? (lineSignedRadius >= 0 ? minRadius : -minRadius)
             : lineSignedRadius;
-
-    final absRadius = lineRadius.abs();
-    final theta = charArcCenter / absRadius;
-
-    final Offset anchor;
-    final Offset paintOffset;
-    final double rotation;
-
-    if (lineRadius > 0) {
-      // 正曲率
-      anchor = Offset(
-        circleCenter.dx + absRadius * sin(theta),
-        circleCenter.dy - absRadius * cos(theta),
-      );
-      paintOffset = Offset(-charWidth / 2, -charHeight);
-      rotation = theta;
-    } else {
-      // 负曲率
-      anchor = Offset(
-        circleCenter.dx + absRadius * sin(theta),
-        circleCenter.dy + absRadius * cos(theta),
-      );
-      paintOffset = Offset(-charWidth / 2, 0);
-      rotation = -theta;
-    }
+    final rotation = charArcCenter / lineRadius;
 
     return CharLayoutInfo(
-      anchor: anchor,
-      paintOffset: paintOffset,
+      anchor: Offset(
+        circleCenter.dx + lineRadius * sin(rotation),
+        circleCenter.dy - lineRadius * cos(rotation),
+      ),
+      paintOffset: Offset(-charWidth / 2, -charHeight / 2),
       rotation: rotation,
-      theta: theta,
-      lineRadius: lineRadius,
     );
   }
 }
 
-/// 测试辅助：字符布局信息
+/// 字符中心在圆弧上的位置，以及沿切线绘制所需的局部变换。
 @visibleForTesting
 class CharLayoutInfo {
   final Offset anchor;
   final Offset paintOffset;
   final double rotation;
-  final double theta;
-  final double lineRadius;
 
-  CharLayoutInfo({
+  const CharLayoutInfo({
     required this.anchor,
     required this.paintOffset,
     required this.rotation,
-    required this.theta,
-    required this.lineRadius,
   });
 }

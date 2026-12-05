@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/sticker.dart';
 import 'package:pjsk_sticker/update/update_checker.dart';
+import 'package:pjsk_sticker/update/update_info.dart';
 import 'package:pjsk_sticker/update/update_prompt.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -32,22 +33,54 @@ class _AppPageState extends State<AppPage> {
     }
     _startupFlowStarted = true;
 
-    await _checkFirstLaunch();
-    await _checkForUpdatesAutomatically();
+    // 两个步骤互不依赖，任一步失败都不应阻断另一步。
+    await _runStartupStep('First launch check', _checkFirstLaunch);
+    await _runStartupStep(
+      'Automatic update check',
+      _checkForUpdatesAutomatically,
+    );
+  }
+
+  Future<void> _runStartupStep(
+    String name,
+    Future<void> Function() step,
+  ) async {
+    try {
+      await step();
+    } catch (error, stackTrace) {
+      if (kDebugMode) {
+        debugPrint('$name failed: $error');
+        debugPrintStack(stackTrace: stackTrace);
+      }
+    }
   }
 
   Future<void> _checkForUpdatesAutomatically() async {
     try {
-      final updateInfo = await _updateChecker.checkForUpdate(manual: false);
-      if (!mounted || updateInfo == null) {
+      final UpdateCheckResult result = await _updateChecker.checkForUpdate(
+        manual: false,
+      );
+      if (!mounted) {
         return;
       }
-
-      await showUpdateDialog(
-        context: context,
-        checker: _updateChecker,
-        updateInfo: updateInfo,
-      );
+      switch (result) {
+        case UpdateAvailable(:final updateInfo):
+          await showUpdateDialog(
+            context: context,
+            checker: _updateChecker,
+            updateInfo: updateInfo,
+          );
+        case UpdateCurrent():
+        case UpdateIgnored():
+          // Already up to date, or the user asked to skip this version: stay
+          // quiet during the automatic check.
+          return;
+        case UpdateCheckFailed(:final error, :final stackTrace):
+          if (kDebugMode) {
+            debugPrint('Auto update check failed: $error');
+            debugPrintStack(stackTrace: stackTrace);
+          }
+      }
     } catch (e, stackTrace) {
       if (kDebugMode) {
         debugPrint('Auto update check failed: $e');
@@ -58,6 +91,7 @@ class _AppPageState extends State<AppPage> {
 
   Future<void> _checkFirstLaunch() async {
     _prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
     final bool isFirstLaunch = _prefs.getBool('first_launch') ?? true;
 
     if (isFirstLaunch) {
@@ -86,6 +120,7 @@ class _AppPageState extends State<AppPage> {
           },
         );
       }
+      if (!mounted) return;
       await _prefs.setBool('first_launch', false);
     }
   }

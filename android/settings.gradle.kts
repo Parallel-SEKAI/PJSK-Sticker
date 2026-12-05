@@ -18,7 +18,9 @@ pluginManagement {
 
 plugins {
     id("dev.flutter.flutter-plugin-loader") version "1.0.0"
-    id("com.android.application") version "8.12.1" apply false
+    // Flutter 3.50 enforces AGP 9.1.1 as its minimum; 8.12.1 is rejected at
+    // plugin apply time when building with the pinned SDK.
+    id("com.android.application") version "9.1.1" apply false
     id("org.jetbrains.kotlin.android") version "2.2.0" apply false
 }
 

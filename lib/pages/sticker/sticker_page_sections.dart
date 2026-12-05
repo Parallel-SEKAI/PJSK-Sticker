@@ -101,11 +101,14 @@ extension _StickerPageSections on _StickerPageState {
               children: [
                 Icon(Icons.text_fields, size: 20, color: colorScheme.primary),
                 const SizedBox(width: 8),
-                Text(
-                  S.of(context).editText,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: colorScheme.onSurface,
+                // Expanded so a large text scale wraps instead of overflowing.
+                Expanded(
+                  child: Text(
+                    S.of(context).editText,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
                   ),
                 ),
               ],
@@ -127,7 +130,7 @@ extension _StickerPageSections on _StickerPageState {
                             _update(() {
                               currentLayer.content = "";
                             });
-                            _debouncedCreateSticker();
+                            _debouncedCreateSticker(coalesceKey: 'layer.content');
                           },
                 ),
                 border: const OutlineInputBorder(),
@@ -137,7 +140,14 @@ extension _StickerPageSections on _StickerPageState {
                 _update(() {
                   currentLayer.content = v;
                 });
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.content');
+              },
+              // Leaving the field ends the typing run, so coming back later
+              // starts a new undo step instead of extending the old one.
+              onEditingComplete: _history.endCoalescing,
+              onTapOutside: (_) {
+                _history.endCoalescing();
+                FocusScope.of(context).unfocus();
               },
             ),
           ],
@@ -164,11 +174,14 @@ extension _StickerPageSections on _StickerPageState {
               children: [
                 Icon(Icons.tune, size: 20, color: colorScheme.primary),
                 const SizedBox(width: 8),
-                Text(
-                  S.of(context).textStyle,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: colorScheme.onSurface,
+                // Expanded so a large text scale wraps instead of overflowing.
+                Expanded(
+                  child: Text(
+                    S.of(context).textStyle,
+                    style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                      color: colorScheme.onSurface,
+                    ),
                   ),
                 ),
               ],
@@ -189,10 +202,7 @@ extension _StickerPageSections on _StickerPageState {
                 labelText: S.of(context).font,
                 border: const OutlineInputBorder(),
               ),
-              initialValue:
-                  PjskGenerator.fonts.isEmpty
-                      ? 0
-                      : layer.font.clamp(0, PjskGenerator.fonts.length - 1),
+              initialValue: layer.resolveFontIndex(PjskGenerator.fonts),
               items:
                   PjskGenerator.fonts.isEmpty
                       ? [
@@ -217,8 +227,16 @@ extension _StickerPageSections on _StickerPageState {
                   layer.locked
                       ? null
                       : (v) {
-                        _update(() => layer.font = v!);
-                        _debouncedCreateSticker();
+                        _update(() {
+                          layer.font = v!;
+                          // Store the name too: the index alone cannot survive
+                          // fonts being added, removed or a different device.
+                          final count = PjskGenerator.fonts.length;
+                          if (count > 0) {
+                            layer.fontName = PjskGenerator.fonts[v.clamp(0, count - 1)];
+                          }
+                        });
+                        _debouncedCreateSticker(coalesceKey: 'layer.font');
                       },
             ),
             const SizedBox(height: 8),
@@ -230,7 +248,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.fontSize = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.fontSize');
               },
             ),
             _buildSliderTile(
@@ -243,7 +261,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.opacity = v / 100);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.opacity');
               },
             ),
           ],
@@ -342,7 +360,7 @@ extension _StickerPageSections on _StickerPageState {
                           enabled: !layer.locked,
                           onChanged: (v) {
                             _update(() => layer.pos = Offset(v, layer.pos.dy));
-                            _debouncedCreateSticker();
+                            _debouncedCreateSticker(coalesceKey: 'layer.posX');
                           },
                         ),
                       ),
@@ -357,7 +375,7 @@ extension _StickerPageSections on _StickerPageState {
                           enabled: !layer.locked,
                           onChanged: (v) {
                             _update(() => layer.pos = Offset(layer.pos.dx, v));
-                            _debouncedCreateSticker();
+                            _debouncedCreateSticker(coalesceKey: 'layer.posY');
                           },
                         ),
                       ),
@@ -375,7 +393,7 @@ extension _StickerPageSections on _StickerPageState {
                         enabled: !layer.locked,
                         onChanged: (v) {
                           _update(() => layer.pos = Offset(v, layer.pos.dy));
-                          _debouncedCreateSticker();
+                          _debouncedCreateSticker(coalesceKey: 'layer.posX');
                         },
                       ),
                       const SizedBox(height: 4),
@@ -388,7 +406,7 @@ extension _StickerPageSections on _StickerPageState {
                         enabled: !layer.locked,
                         onChanged: (v) {
                           _update(() => layer.pos = Offset(layer.pos.dx, v));
-                          _debouncedCreateSticker();
+                          _debouncedCreateSticker(coalesceKey: 'layer.posY');
                         },
                       ),
                     ],
@@ -408,7 +426,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.lean = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.lean');
               },
             ),
             const Divider(height: 24),
@@ -442,7 +460,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.bendCurvature = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.bendCurvature');
               },
             ),
             const SizedBox(height: 4),
@@ -456,7 +474,7 @@ extension _StickerPageSections on _StickerPageState {
               enabled: !layer.locked,
               onChanged: (v) {
                 _update(() => layer.bendSpacing = v);
-                _debouncedCreateSticker();
+                _debouncedCreateSticker(coalesceKey: 'layer.bendSpacing');
               },
             ),
             const Divider(height: 24),
@@ -580,16 +598,16 @@ extension _StickerPageSections on _StickerPageState {
         child: Center(
           child:
               _byteData != null
-                  ? GestureDetector(
-                    onTap: _handleImageTap,
-                    child: Card(
-                      elevation: 8,
-                      clipBehavior: Clip.antiAlias,
-                      child: Image.memory(
-                        key: ValueKey(_byteData.hashCode),
-                        _byteData!,
-                        fit: BoxFit.contain,
-                      ),
+                  // Preview only. Exporting is an explicit action via the button
+                  // below, so a stray tap on the image cannot save a file.
+                  ? Card(
+                    elevation: 8,
+                    clipBehavior: Clip.antiAlias,
+                    child: Image.memory(
+                      key: ValueKey(_byteData.hashCode),
+                      _byteData!,
+                      fit: BoxFit.contain,
+                      semanticLabel: S.of(context).exportImage,
                     ),
                   )
                   : const CircularProgressIndicator(),
@@ -608,6 +626,9 @@ extension _StickerPageSections on _StickerPageState {
     bool showAsPercentage = false,
     bool enabled = true,
   }) {
+    final String valueText =
+        showAsPercentage ? '${value.round()}%' : value.round().toString();
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -618,9 +639,7 @@ extension _StickerPageSections on _StickerPageState {
             children: [
               Text(label),
               Text(
-                showAsPercentage
-                    ? '${value.round()}%'
-                    : value.round().toString(),
+                valueText,
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
                   color: Theme.of(context).colorScheme.primary,
@@ -629,12 +648,22 @@ extension _StickerPageSections on _StickerPageState {
             ],
           ),
         ),
-        Slider(
-          value: value.clamp(min, max),
-          min: min,
-          max: max,
-          divisions: divisions,
-          onChanged: enabled ? onChanged : null,
+        // Screen readers otherwise announce an unlabelled slider; bind the
+        // visible label and value to the control itself.
+        Semantics(
+          label: label,
+          value: valueText,
+          slider: true,
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: enabled ? onChanged : null,
+            // Releasing the thumb ends this drag: the next drag is a new undo
+            // step instead of extending the same one.
+            onChangeEnd: enabled ? (_) => _history.endCoalescing() : null,
+          ),
         ),
       ],
     );
@@ -686,6 +715,7 @@ extension _StickerPageSections on _StickerPageState {
             max: max,
             divisions: divisions,
             onChanged: enabled ? onChanged : null,
+            onChangeEnd: enabled ? (_) => _history.endCoalescing() : null,
           ),
         ),
       ],
@@ -702,10 +732,15 @@ extension _StickerPageSections on _StickerPageState {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                S.of(context).layerManagement,
-                style: Theme.of(context).textTheme.titleSmall,
+              // Flexible so a large text scale wraps the title instead of
+              // pushing the add button out of the row.
+              Flexible(
+                child: Text(
+                  S.of(context).layerManagement,
+                  style: Theme.of(context).textTheme.titleSmall,
+                ),
               ),
+              const SizedBox(width: 8),
               FilledButton.tonalIcon(
                 onPressed: _addLayer,
                 icon: const Icon(Icons.add, size: 18),
@@ -741,14 +776,13 @@ extension _StickerPageSections on _StickerPageState {
     final text = layer.content;
     final displayText =
         text.isEmpty ? S.of(context).layerDefault(index + 1) : text;
+    final fonts = PjskGenerator.fonts;
     final fontName =
-        PjskGenerator.fonts.isEmpty
+        fonts.isEmpty
             ? S.of(context).systemDefault
-            : (layer.font >= 0 && layer.font < PjskGenerator.fonts.length
-                ? (PjskGenerator.fonts[layer.font] == FontManager.systemFontName
-                    ? S.of(context).systemDefault
-                    : PjskGenerator.fonts[layer.font])
-                : S.of(context).systemDefault);
+            : (fonts[layer.resolveFontIndex(fonts)] == FontManager.systemFontName
+                ? S.of(context).systemDefault
+                : fonts[layer.resolveFontIndex(fonts)]);
     final opacityPercent = (layer.opacity * 100).round();
 
     return Padding(
@@ -901,10 +935,12 @@ extension _StickerPageSections on _StickerPageState {
           constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
           visualDensity: VisualDensity.compact,
           onPressed: () => _toggleLayerVisibility(layer.id),
+          // The tooltip names the action the button performs, not the current
+          // state: a visible layer's button hides it.
           tooltip:
               layer.visible
-                  ? S.of(context).layerVisible
-                  : S.of(context).layerHidden,
+                  ? S.of(context).layerHidden
+                  : S.of(context).layerVisible,
           color:
               layer.visible
                   ? colorScheme.onSurfaceVariant
@@ -918,10 +954,11 @@ extension _StickerPageSections on _StickerPageState {
           constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
           visualDensity: VisualDensity.compact,
           onPressed: () => _toggleLayerLock(layer.id),
+          // Same convention: the tooltip says what tapping will do.
           tooltip:
               layer.locked
-                  ? S.of(context).layerLocked
-                  : S.of(context).layerUnlocked,
+                  ? S.of(context).layerUnlocked
+                  : S.of(context).layerLocked,
           color:
               layer.locked ? colorScheme.error : colorScheme.onSurfaceVariant,
         ),

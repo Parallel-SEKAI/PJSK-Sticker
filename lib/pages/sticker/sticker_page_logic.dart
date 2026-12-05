@@ -61,111 +61,250 @@ extension _StickerPageLogic on _StickerPageState {
       _contextController.text = _currentLayer.content;
       _customBgPath = customBgPath;
     });
-    _createSticker();
+    // The restored document is the baseline: it is not itself undoable.
+    _history.reset(_captureDraft());
+    _documentRestored = true;
+    await _createSticker();
   }
 
-  Future<void> _savePreferences() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('selectedGroup', _selectedGroup ?? '');
-    await prefs.setString('selectedCharacter', _selectedCharacter ?? 'emu');
-    await prefs.setInt('selectedSticker', _selectedSticker);
-    await prefs.setString('character', _character);
-    await prefs.setString(
-      'layers',
-      jsonEncode(_layers.map((l) => l.toJson()).toList()),
-    );
-    if (_customBgPath != null && _customBgPath!.isNotEmpty) {
-      await prefs.setString('customBgPath', _customBgPath!);
-    } else {
-      await prefs.remove('customBgPath');
-    }
-  }
+  /// Captures the current editor state as an immutable snapshot.
+  ///
+  /// Rendering, persistence and export all work from this instead of reading
+  /// mutable fields across `await`, so a concurrent edit cannot leak in.
+  StickerDraft _captureDraft() => StickerDraft(
+    character: _character,
+    selectedGroup: _selectedGroup,
+    selectedCharacter: _selectedCharacter,
+    selectedSticker: _selectedSticker,
+    customBackgroundPath: _customBgPath,
+    layers: _layers,
+    currentLayerId: _currentLayerId,
+  );
 
-  void _debouncedCreateSticker() {
-    _debounceTimer?.cancel();
-    _debounceTimer = Timer(const Duration(milliseconds: 300), () {
-      _createSticker();
-    });
-  }
-
-  Future<void> _createSticker() async {
-    final currentId = ++_stickerGenerationId;
-
-    await _savePreferences();
-    String char = _character != _StickerPageState.kRandom ? _character : "";
+  /// Renders [draft] and returns the PNG bytes.
+  ///
+  /// This is the renderer handed to [StickerRenderScheduler]; it reads nothing
+  /// from mutable state.
+  Future<Uint8List> _renderDraft(StickerDraft draft) async {
+    String char = draft.character != _StickerPageState.kRandom
+        ? draft.character
+        : "";
     if (PjskGenerator.groups.contains(char)) {
       final members = PjskGenerator.groupMembers[char]!;
       char = members[DateTime.now().millisecond % members.length];
     }
     char = PjskGenerator.characterMap[char] ?? char;
-    if (_selectedSticker != -1) char = '$char$_selectedSticker';
+    if (draft.selectedSticker != -1) char = '$char${draft.selectedSticker}';
 
-    // 按需加载自定义底图
     Uint8List? customBytes;
-    if (_customBgPath != null) {
+    final customBgPath = draft.customBackgroundPath;
+    if (customBgPath != null) {
       try {
-        final file = File(_customBgPath!);
+        final file = File(customBgPath);
         if (await file.exists()) {
           customBytes = await file.readAsBytes();
-        } else {
-          _customBgPath = null;
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.remove('customBgPath');
         }
       } catch (e) {
         if (kDebugMode) print('Failed to load custom background: $e');
-        _customBgPath = null;
       }
     }
 
-    final result = await PjskGenerator.pjsk(
-      layers: _layers,
+    return PjskGenerator.pjsk(
+      layers: draft.layers,
       character: char,
       customImageBytes: customBytes,
     );
+  }
 
-    // 只有最新的请求才更新 UI
-    if (currentId == _stickerGenerationId && mounted) {
-      _update(() {
-        _byteData = result;
-      });
+  /// Saves the snapshot and then renders it.
+  Future<void> _savePreferences([StickerDraft? snapshot]) async {
+    final draft = snapshot ?? _captureDraft();
+    final prefs = await SharedPreferences.getInstance();
+    final failures = <String>[];
+    void check(String key, bool ok) {
+      if (!ok) failures.add(key);
+    }
+
+    check(
+      'selectedGroup',
+      await prefs.setString('selectedGroup', draft.selectedGroup ?? ''),
+    );
+    check(
+      'selectedCharacter',
+      await prefs.setString('selectedCharacter', draft.selectedCharacter ?? 'emu'),
+    );
+    check(
+      'selectedSticker',
+      await prefs.setInt('selectedSticker', draft.selectedSticker),
+    );
+    check('character', await prefs.setString('character', draft.character));
+    check('layers', await prefs.setString('layers', jsonEncode(draft.layersJson)));
+    final path = draft.customBackgroundPath;
+    if (path != null && path.isNotEmpty) {
+      check('customBgPath', await prefs.setString('customBgPath', path));
+    } else {
+      check('customBgPath', await prefs.remove('customBgPath'));
+    }
+
+    if (failures.isNotEmpty) {
+      throw PreferenceSaveException(failures);
     }
   }
 
-  Future<void> _handleImageTap() async {
-    if (_byteData == null) return;
+  /// Persists the snapshot without blocking the caller, reporting failures.
+  void _saveInBackground(StickerDraft snapshot) {
+    unawaited(
+      _savePreferences(snapshot).catchError((Object error) {
+        if (kDebugMode) print('Saving preferences failed: $error');
+        if (!mounted) return;
+        _showSaveFailure();
+      }),
+    );
+  }
+
+  /// Records a committed document change so it can be undone.
+  ///
+  /// [coalesceKey] groups continuous edits (a slider drag) into one step;
+  /// discrete actions pass `null`.
+  void _recordHistory(StickerDraft draft, {String? coalesceKey}) {
+    _history.record(draft, coalesceKey: coalesceKey);
+  }
+
+  /// Restores the editor from a history snapshot.
+  void _applyHistorySnapshot(StickerDraft snapshot) {
+    _update(() {
+      _character = snapshot.character;
+      _selectedGroup = snapshot.selectedGroup;
+      _selectedCharacter = snapshot.selectedCharacter;
+      _selectedSticker = snapshot.selectedSticker;
+      _customBgPath = snapshot.customBackgroundPath;
+      _layers = snapshot.layers.map((layer) => layer.copyWith()).toList();
+      _currentLayerId =
+          snapshot.currentLayerId ??
+          (_layers.isEmpty ? null : _layers.first.id);
+      if (_layers.isNotEmpty) {
+        _contextController.text = _currentLayer.content;
+      }
+    });
+    _saveInBackground(_captureDraft());
+    _renderScheduler.renderNow(_captureDraft());
+  }
+
+  void _undo() {
+    final snapshot = _history.undo();
+    if (snapshot == null) return;
+    _applyHistorySnapshot(snapshot);
+  }
+
+  void _redo() {
+    final snapshot = _history.redo();
+    if (snapshot == null) return;
+    _applyHistorySnapshot(snapshot);
+  }
+
+  void _showSaveFailure() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(S.of(context).savePreferencesFailed)));
+  }
+
+  /// Schedule a render after the debounce window, persisting immediately.
+  ///
+  /// The draft is captured synchronously, so edits that happen while the render
+  /// is queued still invalidate it through the scheduler's generation counter.
+  void _debouncedCreateSticker({String? coalesceKey}) {
+    final draft = _captureDraft();
+    _recordHistory(draft, coalesceKey: coalesceKey);
+    _saveInBackground(draft);
+    _renderScheduler.markDirty(draft);
+  }
+
+  /// Render and persist right away, for discrete document actions.
+  Future<void> _createSticker() async {
+    final draft = _captureDraft();
+    _recordHistory(draft);
     try {
-      final path =
-          Platform.isAndroid
-              ? '/storage/emulated/0/Pictures/pjsk_sticker/pjsk_${DateTime.now().millisecondsSinceEpoch}.png'
-              : 'pjsk_sticker/pjsk_${DateTime.now().millisecondsSinceEpoch}.png';
-      final file = File(path);
-      await file.create(recursive: true);
-      await file.writeAsBytes(_byteData!);
-      if (Platform.isAndroid) {
-        await SharePlus.instance.share(
-          ShareParams(files: [XFile.fromData(_byteData!, path: file.path)]),
-        );
-      } else if (Platform.isWindows) {
-        await Process.run('explorer.exe', [
-          '/select,${file.path.replaceAll('/', '\\')}',
-        ]);
-        Pasteboard.writeFiles([file.path.replaceAll('/', '\\')]);
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              Platform.isAndroid
-                  ? S.of(context).savedToGallery
-                  : S.of(context).copiedAndSaved,
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (kDebugMode) print(e);
+      await _savePreferences(draft);
+    } catch (error) {
+      if (kDebugMode) print('Saving preferences failed: $error');
+      if (mounted) _showSaveFailure();
     }
+    await _renderScheduler.renderNow(draft);
+  }
+
+  Future<void> _handleImageTap() async {
+    final draft = _captureDraft();
+    // Read localized text before any await: the page may be disposed mid-save,
+    // and using BuildContext afterwards would be unsafe.
+    final shareText = S.of(context).appTitle;
+
+    // Editing is debounced, so the visible preview can lag behind the draft.
+    // Export must always save what the user is currently looking at, which means
+    // waiting for a render of *this* draft rather than reusing cached bytes.
+    Uint8List bytes;
+    try {
+      bytes = await _renderScheduler.bytesFor(draft);
+    } on StickerRenderException catch (e) {
+      if (kDebugMode) print('Export aborted: $e');
+      if (mounted) _showExportFailure(S.of(context).exportFailed(e.message));
+      return;
+    }
+
+    final fileName = 'pjsk_${DateTime.now().millisecondsSinceEpoch}.png';
+    try {
+      final result = await const StickerImageSaveService().savePng(
+        pngBytes: bytes,
+        fileName: fileName,
+        shareText: shareText,
+        // iPad needs an anchor rect for the share popover; a small rect at the
+        // window centre works on every platform and is ignored elsewhere.
+        sharePositionOrigin: _shareAnchor(),
+      );
+      if (!mounted) return;
+      switch (result.status) {
+        case StickerSaveStatus.saved:
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                Platform.isAndroid
+                    ? S.of(context).savedToGallery
+                    : S.of(context).savedToPath(result.location ?? fileName),
+              ),
+            ),
+          );
+        case StickerSaveStatus.cancelled:
+          // The user dismissed the share sheet; saying "saved" would be a lie.
+          break;
+        case StickerSaveStatus.unavailable:
+          _showExportFailure(
+            S.of(context).exportFailed(S.of(context).exportUnavailable),
+          );
+      }
+    } on StickerSaveException catch (e) {
+      if (kDebugMode) print('Export failed: $e');
+      if (mounted) _showExportFailure(S.of(context).exportFailed(e.message));
+    } catch (e) {
+      if (kDebugMode) print('Export failed: $e');
+      if (mounted) _showExportFailure(S.of(context).exportFailed(e.toString()));
+    }
+  }
+
+  /// A small rectangle used as the share sheet anchor.
+  Rect _shareAnchor() {
+    final size = MediaQuery.of(context).size;
+    return Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2),
+      width: 1,
+      height: 1,
+    );
+  }
+
+  void _showExportFailure(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   // --- 6. 辅助方法 ---
@@ -184,14 +323,19 @@ extension _StickerPageLogic on _StickerPageState {
     return Theme.of(context).colorScheme.primary;
   }
 
-  Future<void> _pickCustomBackground() async {
+  /// Lets the user pick a background image and copies it into app storage.
+  ///
+  /// Returns the stored path, or `null` when the user cancelled or the image was
+  /// rejected. Nothing is committed to the document here: the caller decides
+  /// whether to apply it, so cancelling the picker cannot change the draft.
+  Future<String?> _pickCustomBackground() async {
     final picker = ImagePicker();
     final picked = await picker.pickImage(
       source: ImageSource.gallery,
       maxWidth: 1024,
       maxHeight: 1024,
     );
-    if (picked == null) return;
+    if (picked == null) return null;
 
     final bytes = await picked.readAsBytes();
 
@@ -202,69 +346,54 @@ extension _StickerPageLogic on _StickerPageState {
           context,
         ).showSnackBar(SnackBar(content: Text(S.of(context).fileTooLarge)));
       }
-      return;
+      return null;
     }
 
     // 验证文件头 magic bytes，仅允许 PNG/JPEG/GIF/WebP
-    if (!_isValidImageBytes(bytes)) {
+    if (!isValidImageBytes(bytes)) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(S.of(context).invalidImageFormat)),
         );
       }
-      return;
+      return null;
     }
 
     // 复制到应用私有目录
+    //
+    // Each pick gets its own file. Overwriting one fixed name made two different
+    // images look identical to the draft fingerprint (same path), so undo
+    // skipped the step and an export could still reuse the previous render.
+    // Older files are kept because undo snapshots reference them.
     final appDir = await getApplicationDocumentsDirectory();
-    final customBgFile = File('${appDir.path}/custom_background.png');
+    final customBgFile = File(
+      '${appDir.path}/custom_background_'
+      '${DateTime.now().microsecondsSinceEpoch}.png',
+    );
     await customBgFile.writeAsBytes(bytes);
+    return customBgFile.path;
+  }
 
-    _update(() {
-      _customBgPath = customBgFile.path;
-    });
+  /// Applies a background choice made in the picker.
+  void _applyBackgroundSelection(StickerSelection selection) {
+    switch (selection) {
+      case CustomBackgroundSelection(:final path):
+        _update(() => _customBgPath = path);
+      case StickerAssetSelection(:final asset):
+      case RandomStickerSelection(:final asset):
+        // Picking a built-in sticker must clear the custom background, otherwise
+        // the stale custom image keeps winning over the new choice.
+        _update(() {
+          _customBgPath = null;
+          _character = asset.character.id;
+          _selectedCharacter = asset.character.displayName;
+          _selectedGroup = _findGroupForCharacter(asset.character.displayName);
+          _selectedSticker = asset.number;
+        });
+    }
     _createSticker();
   }
 
-  /// 通过 magic bytes 验证是否为支持的图片格式（PNG/JPEG/GIF/WebP）
-  static bool _isValidImageBytes(Uint8List bytes) {
-    if (bytes.length < 12) return false;
-
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
-    if (bytes[0] == 0x89 &&
-        bytes[1] == 0x50 &&
-        bytes[2] == 0x4E &&
-        bytes[3] == 0x47) {
-      return true;
-    }
-
-    // JPEG: FF D8 FF
-    if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
-      return true;
-    }
-
-    // GIF: 47 49 46 38 (GIF87a / GIF89a)
-    if (bytes[0] == 0x47 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x38) {
-      return true;
-    }
-
-    // WebP: RIFF....WEBP
-    if (bytes[0] == 0x52 &&
-        bytes[1] == 0x49 &&
-        bytes[2] == 0x46 &&
-        bytes[3] == 0x46 &&
-        bytes[8] == 0x57 &&
-        bytes[9] == 0x45 &&
-        bytes[10] == 0x42 &&
-        bytes[11] == 0x50) {
-      return true;
-    }
-
-    return false;
-  }
 
   Future<void> _clearCustomBackground() async {
     if (_customBgPath != null) {
@@ -281,5 +410,13 @@ extension _StickerPageLogic on _StickerPageState {
       _customBgPath = null;
     });
     _createSticker();
+  }
+
+  /// Finds the group that contains a character, by display name or id.
+  String? _findGroupForCharacter(String character) {
+    for (final entry in PjskGenerator.groupMembers.entries) {
+      if (entry.value.contains(character)) return entry.key;
+    }
+    return null;
   }
 }

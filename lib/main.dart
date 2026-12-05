@@ -1,28 +1,23 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:pjsk_sticker/font_manager.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/app.dart';
-import 'package:permission_handler/permission_handler.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (Platform.isAndroid) {
-    await requestStoragePermission();
-  }
-  await FontManager.instance.init();
+  // Images are saved through MediaStore on Android, which needs no runtime
+  // storage permission, so startup no longer blocks on a permission prompt.
+  await _runStartupStep('Font initialization', FontManager.instance.init);
   runApp(const MyApp());
 }
 
-/// 请求存储权限的异步函数
-Future<void> requestStoragePermission() async {
-  if (await Permission.photos.isDenied) {
-    await Permission.photos.request();
-  }
-  if (await Permission.storage.isDenied) {
-    await Permission.storage.request();
+Future<void> _runStartupStep(String name, Future<void> Function() run) async {
+  try {
+    await run();
+  } catch (error, stackTrace) {
+    debugPrint('$name failed: $error');
+    debugPrintStack(stackTrace: stackTrace);
   }
 }
 

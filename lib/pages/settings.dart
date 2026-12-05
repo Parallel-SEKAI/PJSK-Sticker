@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -8,6 +9,7 @@ import 'package:pjsk_sticker/build_info.dart';
 import 'package:pjsk_sticker/l10n/app_localizations.dart';
 import 'package:pjsk_sticker/pages/font_settings.dart';
 import 'package:pjsk_sticker/update/update_checker.dart';
+import 'package:pjsk_sticker/update/update_info.dart';
 import 'package:pjsk_sticker/update/update_prompt.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -129,22 +131,36 @@ class _SettingsPageState extends State<SettingsPage> {
     );
 
     try {
-      final updateInfo = await _updateChecker.checkForUpdate(manual: true);
+      final UpdateCheckResult result = await _updateChecker.checkForUpdate(
+        manual: true,
+      );
       if (!mounted) {
         return;
       }
 
       messenger.hideCurrentSnackBar();
-      if (updateInfo == null) {
-        messenger.showSnackBar(SnackBar(content: Text(s.alreadyLatestVersion)));
-        return;
+      switch (result) {
+        case UpdateAvailable(:final updateInfo):
+          await showUpdateDialog(
+            context: context,
+            checker: _updateChecker,
+            updateInfo: updateInfo,
+          );
+        case UpdateCurrent():
+          messenger.showSnackBar(
+            SnackBar(content: Text(s.alreadyLatestVersion)),
+          );
+        case UpdateIgnored(:final updateInfo):
+          messenger.showSnackBar(
+            SnackBar(content: Text(s.ignoredUpdateVersion(updateInfo.version))),
+          );
+        case UpdateCheckFailed(:final error, :final stackTrace):
+          if (kDebugMode) {
+            debugPrint('Manual update check failed: $error');
+            debugPrintStack(stackTrace: stackTrace);
+          }
+          messenger.showSnackBar(SnackBar(content: Text(s.updateCheckFailed)));
       }
-
-      await showUpdateDialog(
-        context: context,
-        checker: _updateChecker,
-        updateInfo: updateInfo,
-      );
     } catch (_) {
       if (!mounted) {
         return;
